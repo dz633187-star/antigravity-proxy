@@ -553,7 +553,7 @@ namespace AntigravityProxyApp
 
     public class AppCore
     {
-        public const string AppVersion = "1.4.0";
+        public const string AppVersion = "1.4.1";
         private const string RepoOwner = "dz633187-star";
         private const string RepoName = "antigravity-proxy";
 
@@ -1009,6 +1009,106 @@ namespace AntigravityProxyApp
                 new HomeButtonItem { id = "opencode_gui", label = "OpenCode GUI", visible = true, primary = false },
                 new HomeButtonItem { id = "opencode_cli", label = "OpenCode CLI", visible = true, primary = false }
             };
+        }
+
+        public static string DetectPatchOption(string appPath)
+        {
+            if (string.IsNullOrEmpty(appPath)) return "2";
+            string dir = Path.GetDirectoryName(appPath) ?? "";
+            string lower = appPath.ToLowerInvariant();
+
+            // Если есть resources\bin\language_server.exe — это Antigravity 2.0 (опция 2)
+            string lsBin = Path.Combine(dir, @"resources\bin\language_server.exe");
+            if (File.Exists(lsBin)) return "2";
+
+            // Если путь Antigravity IDE или есть resources\app\out\main.js — это Antigravity IDE (опция 1)
+            string mainJs = Path.Combine(dir, @"resources\app\out\main.js");
+            if (File.Exists(mainJs) || lower.Contains("antigravity ide")) return "1";
+
+            // По умолчанию для Antigravity 2.0 — опция 2
+            return "2";
+        }
+
+        public static bool RunAutoPatch(string patcherPath, string appPath, string optionDigit, out string outputLog)
+        {
+            outputLog = "";
+            string dir = !string.IsNullOrEmpty(appPath) ? Path.GetDirectoryName(appPath) : "";
+            string id = Guid.NewGuid().ToString("N").Substring(0, 8);
+            string scriptPath = Path.Combine(Path.GetTempPath(), "ag_autopatch_" + id + ".ps1");
+            string logPath = Path.Combine(Path.GetTempPath(), "ag_autopatch_" + id + ".log");
+
+            try
+            {
+                string escPatcher = patcherPath.Replace("'", "''");
+                string escDir = (dir ?? "").Replace("'", "''");
+                string escLog = logPath.Replace("'", "''");
+                string escOpt = (optionDigit ?? "2").Replace("'", "''");
+
+                var ps = new StringBuilder();
+                ps.AppendLine("$ErrorActionPreference = 'Continue'");
+                ps.AppendLine("$env:SKIP_ELEVATION = '1'");
+                ps.AppendLine("$env:PYTHONIOENCODING = 'utf-8'");
+                ps.AppendLine("$psi = New-Object System.Diagnostics.ProcessStartInfo");
+                ps.AppendLine("$psi.FileName = '" + escPatcher + "'");
+                if (!string.IsNullOrEmpty(dir))
+                    ps.AppendLine("$psi.Arguments = '\"' + '" + escDir + "' + '\"'");
+                ps.AppendLine("$psi.UseShellExecute = $false");
+                ps.AppendLine("$psi.RedirectStandardInput = $true");
+                ps.AppendLine("$psi.RedirectStandardOutput = $true");
+                ps.AppendLine("$psi.RedirectStandardError = $true");
+                ps.AppendLine("$psi.CreateNoWindow = $true");
+                ps.AppendLine("$psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8");
+                ps.AppendLine("$psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8");
+                ps.AppendLine("$p = [System.Diagnostics.Process]::Start($psi)");
+                ps.AppendLine("$outTask = $p.StandardOutput.ReadToEndAsync()");
+                ps.AppendLine("$errTask = $p.StandardError.ReadToEndAsync()");
+                ps.AppendLine("Start-Sleep -Milliseconds 900");
+                ps.AppendLine("try {");
+                ps.AppendLine("    $p.StandardInput.WriteLine('" + escOpt + "')");
+                ps.AppendLine("    $p.StandardInput.Flush()");
+                ps.AppendLine("    Start-Sleep -Milliseconds 2500");
+                ps.AppendLine("    $p.StandardInput.WriteLine('')");
+                ps.AppendLine("    $p.StandardInput.WriteLine('0')");
+                ps.AppendLine("    $p.StandardInput.Flush()");
+                ps.AppendLine("    $p.StandardInput.Close()");
+                ps.AppendLine("} catch {}");
+                ps.AppendLine("if (-not $p.WaitForExit(18000)) { try { $p.Kill() } catch {} }");
+                ps.AppendLine("$text = ''");
+                ps.AppendLine("try { if ($outTask.Wait(2000)) { $text += $outTask.Result } } catch {}");
+                ps.AppendLine("try { if ($errTask.Wait(1000) -and $errTask.Result) { $text += \"`r`n[STDERR]`r`n\" + $errTask.Result } } catch {}");
+                ps.AppendLine("[System.IO.File]::WriteAllText('" + escLog + "', $text, (New-Object System.Text.UTF8Encoding($false)))");
+
+                // PowerShell 5.1 требует UTF-8 с BOM
+                File.WriteAllText(scriptPath, ps.ToString(), new UTF8Encoding(true));
+
+                var runPsi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + scriptPath + "\"",
+                    Verb = "runas",
+                    WindowStyle = ProcessWindowStyle.Hidden
+                };
+
+                var proc = Process.Start(runPsi);
+                if (proc != null) proc.WaitForExit(30000);
+
+                if (File.Exists(logPath))
+                {
+                    outputLog = File.ReadAllText(logPath, Encoding.UTF8);
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                outputLog = ex.Message;
+                Log("RunAutoPatch: " + ex.Message);
+                return false;
+            }
+            finally
+            {
+                try { if (File.Exists(scriptPath)) File.Delete(scriptPath); } catch { }
+                try { if (File.Exists(logPath)) File.Delete(logPath); } catch { }
+            }
         }
 
         public static bool StopAgUnlocker()
@@ -3609,7 +3709,7 @@ namespace AntigravityProxyApp
                 }
             };
 
-            Action runPatcherAction = () =>
+            Action runPatcherAction = async () =>
             {
                 string patcher = AppCore.FindPatcher();
                 if (string.IsNullOrEmpty(patcher))
@@ -3617,22 +3717,77 @@ namespace AntigravityProxyApp
                     MessageBox.Show("Файл Open_AG_Patcher*.exe не найден в «Загрузках».", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
+
+                string app = AppCore.FindAntigravityApp();
+                if (string.IsNullOrEmpty(app))
+                {
+                    MessageBox.Show("Antigravity не найден на этом компьютере.", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                string opt = AppCore.DetectPatchOption(app);
+                string targetName = (opt == "1") ? "Antigravity IDE (опция 1)" : "Antigravity 2.0 (опция 2)";
+
+                bool wasRunning = false;
                 try
                 {
-                    string app = AppCore.FindAntigravityApp();
-                    string dir = !string.IsNullOrEmpty(app) ? Path.GetDirectoryName(app) : "";
-                    var psi = new ProcessStartInfo { FileName = patcher, Verb = "runas" };
-                    if (!string.IsNullOrEmpty(dir)) psi.Arguments = "\"" + dir + "\"";
-                    Process.Start(psi);
-                    lblPatch.Text = "Патчер запущен — выберите PATCH";
-                    lblPatch.ForeColor = _p.warn;
-                    dotPatch.DotColor = _p.warn;
+                    wasRunning = Process.GetProcessesByName("Antigravity").Length > 0
+                        || Process.GetProcessesByName("language_server").Length > 0
+                        || Process.GetProcessesByName("language_server_windows_x64").Length > 0;
                 }
-                catch
+                catch { }
+
+                if (wasRunning)
                 {
-                    lblPatch.Text = "Не удалось запустить патчер";
+                    var dr = MessageBox.Show(
+                        "Обнаружен запущенный Antigravity.\r\n\r\nЗакрыть его, автоматически применить патч для " + targetName + " и запустить обратно через прокси?\r\n(Локальный Xray и интернет не прервутся.)",
+                        "Автоматический патч",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Question);
+                    if (dr != DialogResult.Yes) return;
+
+                    foreach (var pn in new[] { "Antigravity", "language_server", "language_server_windows_x64" })
+                    {
+                        foreach (var pr in Process.GetProcessesByName(pn))
+                        {
+                            try { pr.Kill(); pr.WaitForExit(1500); } catch { }
+                        }
+                    }
+                    await Task.Delay(800);
+                }
+
+                btnPatch.Enabled = false;
+                btnSrvPatch.Enabled = false;
+                lblPatch.Text = "Автопатч: " + targetName + "…";
+                lblPatch.ForeColor = _p.warn;
+                dotPatch.DotColor = _p.warn;
+
+                string patchLog = "";
+                bool ran = await Task.Run(() => AppCore.RunAutoPatch(patcher, app, opt, out patchLog));
+                if (!string.IsNullOrWhiteSpace(patchLog)) AppCore.Log("AutoPatch output:\r\n" + patchLog);
+
+                btnPatch.Enabled = true;
+                btnSrvPatch.Enabled = true;
+
+                UpdatePatch();
+                if (_activeTab == 2) RefreshServicesAsync();
+
+                if (!ran)
+                {
+                    lblPatch.Text = "Автопатч отменён или не запустился";
                     lblPatch.ForeColor = _p.err;
                     dotPatch.DotColor = _p.err;
+                    return;
+                }
+
+                if (wasRunning)
+                {
+                    try
+                    {
+                        if (!AppCore.TestPort(10809)) AppCore.RestartXray();
+                        AppCore.StartWithProxyEnv(app);
+                    }
+                    catch (Exception ex) { AppCore.Log("AutoPatch relaunch: " + ex.Message); }
                 }
             };
 

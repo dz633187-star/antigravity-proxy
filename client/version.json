@@ -1,5 +1,5 @@
 {
-  "version": "1.4.0",
-  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.4.0/AntigravityProxy.exe",
-  "notes": "Персонализация главного экрана (настройка, переименование, порядок, скрытие и добавление своих кнопок запуска), закрепление приложений на главном экране и кнопка остановки ag_dns (AGUnlocker) в 1 клик."
+  "version": "1.4.1",
+  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.4.1/AntigravityProxy.exe",
+  "notes": "Автоматический патч в 1 клик: определяет версию Antigravity (IDE -> 1, 2.0 -> 2), при необходимости закрывает процесс, передаёт нужную цифру в Open AG Patcher, обновляет статус и перезапускает Antigravity через прокси."
 }
