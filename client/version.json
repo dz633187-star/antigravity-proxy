@@ -1,5 +1,5 @@
 {
-  "version": "1.4.2",
-  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.4.2/AntigravityProxy.exe",
-  "notes": "Убрана белая полоса заголовка Windows (нативный DWM Dark/Caption Color на всех окнах), кастомная перерисовка ComboBox без системной рамки, векторные иконки на кнопках, focus ring и разделители в панели Сервисы."
+  "version": "1.4.3",
+  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.4.3/AntigravityProxy.exe",
+  "notes": "Убран боковой белый скроллбар на главном экране (динамическая высота окна под кнопки) и устранена 1px светлая полоска вверху выпадающего списка прокси."
 }

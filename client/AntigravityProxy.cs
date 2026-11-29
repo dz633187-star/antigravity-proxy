@@ -600,11 +600,13 @@ namespace AntigravityProxyApp
                 using (var g = Graphics.FromHwnd(Handle))
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
-                    // Перекрываем системную светлую рамку и кнопку стрелки
-                    int btnW = SystemInformation.VerticalScrollBarWidth + 2;
+                    // Перекрываем системную светлую рамку и кнопку стрелки полностью
+                    int btnW = SystemInformation.VerticalScrollBarWidth + 4;
                     using (var fill = new SolidBrush(ItemBackColor))
                     {
                         g.FillRectangle(fill, Width - btnW, 1, btnW - 1, Height - 2);
+                        g.FillRectangle(fill, 1, 1, Width - 2, 2);
+                        g.FillRectangle(fill, 1, Height - 3, Width - 2, 2);
                     }
                     // Аккуратный векторный шеврон вниз
                     float cx = Width - btnW / 2f;
@@ -751,7 +753,7 @@ namespace AntigravityProxyApp
 
     public class AppCore
     {
-        public const string AppVersion = "1.4.2";
+        public const string AppVersion = "1.4.3";
         private const string RepoOwner = "dz633187-star";
         private const string RepoName = "antigravity-proxy";
 
@@ -3446,7 +3448,7 @@ namespace AntigravityProxyApp
         public MainForm()
         {
             Text = "Antigravity Proxy";
-            ClientSize = new Size(540, 564);
+            ClientSize = new Size(540, 588);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -3549,9 +3551,9 @@ namespace AntigravityProxyApp
             tabBar.Controls.Add(btnTabServices);
 
             // === CONTENT CONTAINERS ===
-            pnlHome = new Panel { Location = new Point(0, 114), Size = new Size(540, 446), AutoScroll = true };
-            pnlApps = new Panel { Location = new Point(0, 114), Size = new Size(540, 446), Visible = false };
-            pnlServices = new Panel { Location = new Point(0, 114), Size = new Size(540, 446), Visible = false };
+            pnlHome = new Panel { Location = new Point(0, 114), Size = new Size(540, 474), AutoScroll = false };
+            pnlApps = new Panel { Location = new Point(0, 114), Size = new Size(540, 474), Visible = false };
+            pnlServices = new Panel { Location = new Point(0, 114), Size = new Size(540, 474), Visible = false };
             Controls.Add(pnlHome);
             Controls.Add(pnlApps);
             Controls.Add(pnlServices);
@@ -4262,9 +4264,21 @@ namespace AntigravityProxyApp
 
             bool showSys = (_settings.showPatchCard != false);
             cardSys.Visible = showSys;
+            int contentBottom = cardLaunch.Bottom + 14;
             if (showSys)
             {
                 cardSys.Location = new Point(18, cardLaunch.Bottom + 10);
+                contentBottom = cardSys.Bottom + 14;
+            }
+            int desiredPanelH = Math.Max(474, contentBottom);
+            int maxClientH = Screen.FromControl(this).WorkingArea.Height - 60;
+            int desiredClientH = Math.Min(maxClientH, 114 + desiredPanelH);
+            if (ClientSize.Height != desiredClientH)
+            {
+                ClientSize = new Size(540, desiredClientH);
+                pnlHome.Size = new Size(540, desiredClientH - 114);
+                pnlApps.Size = new Size(540, desiredClientH - 114);
+                pnlServices.Size = new Size(540, desiredClientH - 114);
             }
             cardLaunch.Invalidate();
         }
