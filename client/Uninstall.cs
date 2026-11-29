@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -50,6 +51,9 @@ namespace AntigravityProxyUninstall
 
     public class UninstallForm : Form
     {
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
         private CheckBox chkSettings;
         private CheckBox chkStopXray;
         private UiButton btnUninstall;
@@ -59,6 +63,17 @@ namespace AntigravityProxyUninstall
         public UninstallForm()
         {
             Text = "Удаление Antigravity Proxy";
+            HandleCreated += (s, e) =>
+            {
+                try
+                {
+                    int dark = 1;
+                    DwmSetWindowAttribute(Handle, 20, ref dark, 4);
+                    int cap = (42 << 16) | (23 << 8) | 15;
+                    DwmSetWindowAttribute(Handle, 35, ref cap, 4);
+                }
+                catch { }
+            };
             Size = new Size(460, 270);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;

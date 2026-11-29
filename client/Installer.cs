@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -53,6 +54,9 @@ namespace AntigravityProxySetup
 
     public class SetupForm : Form
     {
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
         private TextBox txtInstallPath;
         private UiButton btnBrowse;
         private CheckBox chkDesktop;
@@ -66,7 +70,18 @@ namespace AntigravityProxySetup
 
         public SetupForm()
         {
-            Text = "Установка Antigravity Proxy v1.4.1";
+            Text = "Установка Antigravity Proxy v1.4.2";
+            HandleCreated += (s, e) =>
+            {
+                try
+                {
+                    int dark = 1;
+                    DwmSetWindowAttribute(Handle, 20, ref dark, 4);
+                    int cap = (42 << 16) | (23 << 8) | 15;
+                    DwmSetWindowAttribute(Handle, 35, ref cap, 4);
+                }
+                catch { }
+            };
             Size = new Size(520, 430);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;

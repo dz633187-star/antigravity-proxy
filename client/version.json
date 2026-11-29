@@ -1,5 +1,5 @@
 {
-  "version": "1.4.1",
-  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.4.1/AntigravityProxy.exe",
-  "notes": "Автоматический патч в 1 клик: определяет версию Antigravity (IDE -> 1, 2.0 -> 2), при необходимости закрывает процесс, передаёт нужную цифру в Open AG Patcher, обновляет статус и перезапускает Antigravity через прокси."
+  "version": "1.4.2",
+  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.4.2/AntigravityProxy.exe",
+  "notes": "Убрана белая полоса заголовка Windows (нативный DWM Dark/Caption Color на всех окнах), кастомная перерисовка ComboBox без системной рамки, векторные иконки на кнопках, focus ring и разделители в панели Сервисы."
 }

@@ -204,8 +204,55 @@ namespace AntigravityProxyApp
         }
     }
 
+    public enum UiIconKind
+    {
+        None,
+        Refresh,
+        Bolt,
+        Gear,
+        Sun,
+        Moon,
+        Sliders,
+        Shield,
+        ArrowUp
+    }
+
     public static class UiDraw
     {
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        private const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
+        private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+        private const int DWMWA_BORDER_COLOR = 34;
+        private const int DWMWA_CAPTION_COLOR = 35;
+        private const int DWMWA_TEXT_COLOR = 36;
+
+        private static int ToColorRef(Color c)
+        {
+            return (c.B << 16) | (c.G << 8) | c.R;
+        }
+
+        public static void ApplyWindowTheme(Form form, Palette p, bool isDark)
+        {
+            if (form == null || !form.IsHandleCreated) return;
+            try
+            {
+                int dark = isDark ? 1 : 0;
+                if (DwmSetWindowAttribute(form.Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int)) != 0)
+                {
+                    DwmSetWindowAttribute(form.Handle, DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1, ref dark, sizeof(int));
+                }
+                int captionColor = ToColorRef(p.bg);
+                int textColor = ToColorRef(p.muted);
+                int borderColor = ToColorRef(p.border);
+                DwmSetWindowAttribute(form.Handle, DWMWA_CAPTION_COLOR, ref captionColor, sizeof(int));
+                DwmSetWindowAttribute(form.Handle, DWMWA_TEXT_COLOR, ref textColor, sizeof(int));
+                DwmSetWindowAttribute(form.Handle, DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
+            }
+            catch { }
+        }
+
         public static GraphicsPath RoundRect(Rectangle rect, int r)
         {
             var path = new GraphicsPath();
@@ -227,6 +274,90 @@ namespace AntigravityProxyApp
             path.CloseFigure();
             return path;
         }
+
+        public static void DrawIcon(Graphics g, UiIconKind kind, RectangleF r, Color color)
+        {
+            if (kind == UiIconKind.None) return;
+            using (var pen = new Pen(color, 1.45f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            using (var brush = new SolidBrush(color))
+            {
+                float cx = r.X + r.Width / 2f;
+                float cy = r.Y + r.Height / 2f;
+                switch (kind)
+                {
+                    case UiIconKind.Refresh:
+                        g.DrawArc(pen, r.X + 1.5f, r.Y + 1.5f, r.Width - 3f, r.Height - 3f, 35, 275);
+                        g.DrawLines(pen, new[] {
+                            new PointF(r.Right - 4.5f, r.Y + 2.2f),
+                            new PointF(r.Right - 1.5f, r.Y + 4.5f),
+                            new PointF(r.Right - 4.8f, r.Y + 5.8f)
+                        });
+                        break;
+                    case UiIconKind.Bolt:
+                        g.DrawLines(pen, new[] {
+                            new PointF(cx + 1f, r.Y + 1f),
+                            new PointF(cx - 3.2f, cy + 0.5f),
+                            new PointF(cx + 0.5f, cy + 0.5f),
+                            new PointF(cx - 1f, r.Bottom - 1f)
+                        });
+                        break;
+                    case UiIconKind.Gear:
+                        g.DrawEllipse(pen, cx - 2.4f, cy - 2.4f, 4.8f, 4.8f);
+                        for (int a = 0; a < 360; a += 60)
+                        {
+                            double rad = a * Math.PI / 180.0;
+                            float x1 = cx + (float)(Math.Cos(rad) * 3.8);
+                            float y1 = cy + (float)(Math.Sin(rad) * 3.8);
+                            float x2 = cx + (float)(Math.Cos(rad) * 5.6);
+                            float y2 = cy + (float)(Math.Sin(rad) * 5.6);
+                            g.DrawLine(pen, x1, y1, x2, y2);
+                        }
+                        break;
+                    case UiIconKind.Sun:
+                        g.DrawEllipse(pen, cx - 2.3f, cy - 2.3f, 4.6f, 4.6f);
+                        for (int a = 0; a < 360; a += 45)
+                        {
+                            double rad = a * Math.PI / 180.0;
+                            float x1 = cx + (float)(Math.Cos(rad) * 4.0);
+                            float y1 = cy + (float)(Math.Sin(rad) * 4.0);
+                            float x2 = cx + (float)(Math.Cos(rad) * 5.6);
+                            float y2 = cy + (float)(Math.Sin(rad) * 5.6);
+                            g.DrawLine(pen, x1, y1, x2, y2);
+                        }
+                        break;
+                    case UiIconKind.Moon:
+                        g.DrawArc(pen, r.X + 2f, r.Y + 1.5f, r.Width - 4f, r.Height - 3f, 35, 225);
+                        g.DrawArc(pen, r.X + 4.5f, r.Y + 1.2f, r.Width - 5.5f, r.Height - 4.5f, 70, 155);
+                        break;
+                    case UiIconKind.Sliders:
+                        g.DrawLine(pen, r.X + 1.5f, r.Y + 3.5f, r.Right - 1.5f, r.Y + 3.5f);
+                        g.DrawLine(pen, r.X + 1.5f, cy, r.Right - 1.5f, cy);
+                        g.DrawLine(pen, r.X + 1.5f, r.Bottom - 3.5f, r.Right - 1.5f, r.Bottom - 3.5f);
+                        g.FillEllipse(brush, r.X + 3f, r.Y + 2f, 3f, 3f);
+                        g.FillEllipse(brush, r.Right - 6f, cy - 1.5f, 3f, 3f);
+                        g.FillEllipse(brush, cx - 1.5f, r.Bottom - 5f, 3f, 3f);
+                        break;
+                    case UiIconKind.Shield:
+                        g.DrawPolygon(pen, new[] {
+                            new PointF(cx, r.Y + 1.2f),
+                            new PointF(r.Right - 2f, r.Y + 3.2f),
+                            new PointF(r.Right - 2.6f, cy + 2.2f),
+                            new PointF(cx, r.Bottom - 1.2f),
+                            new PointF(r.X + 2.6f, cy + 2.2f),
+                            new PointF(r.X + 2f, r.Y + 3.2f)
+                        });
+                        break;
+                    case UiIconKind.ArrowUp:
+                        g.DrawLine(pen, cx, r.Bottom - 2f, cx, r.Y + 2f);
+                        g.DrawLines(pen, new[] {
+                            new PointF(cx - 3.2f, r.Y + 5.2f),
+                            new PointF(cx, r.Y + 2f),
+                            new PointF(cx + 3.2f, r.Y + 5.2f)
+                        });
+                        break;
+                }
+            }
+        }
     }
 
     public class UiCard : Panel
@@ -234,6 +365,7 @@ namespace AntigravityProxyApp
         public int Radius { get; set; }
         public Color FillColor { get; set; }
         public Color BorderColor { get; set; }
+        public int[] DividersY { get; set; }
 
         public UiCard()
         {
@@ -268,6 +400,17 @@ namespace AntigravityProxyApp
                     using (var pen = new Pen(BorderColor, 1f))
                     {
                         g.DrawPath(pen, path);
+                    }
+                }
+            }
+
+            if (DividersY != null && DividersY.Length > 0 && BorderColor.A > 0)
+            {
+                using (var dpen = new Pen(Color.FromArgb(145, BorderColor), 1f))
+                {
+                    foreach (int y in DividersY)
+                    {
+                        g.DrawLine(dpen, 16, y, Width - 16, y);
                     }
                 }
             }
@@ -330,6 +473,8 @@ namespace AntigravityProxyApp
         public Color DisabledFill { get; set; }
         public Color DisabledText { get; set; }
         public Color DotColor { get; set; }
+        public Color FocusRingColor { get; set; }
+        public UiIconKind IconKind { get; set; }
         public int BorderWidth { get; set; }
 
         private bool _isHover, _isDown;
@@ -344,6 +489,8 @@ namespace AntigravityProxyApp
             DisabledFill = Color.FromArgb(27, 31, 39);
             DisabledText = Color.FromArgb(95, 104, 120);
             DotColor = Color.Transparent;
+            FocusRingColor = Color.FromArgb(20, 184, 166);
+            IconKind = UiIconKind.None;
             Cursor = Cursors.Hand;
             DoubleBuffered = true;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
@@ -353,6 +500,8 @@ namespace AntigravityProxyApp
         protected override void OnMouseLeave(EventArgs e) { _isHover = false; _isDown = false; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _isDown = true; Invalidate(); } base.OnMouseDown(e); }
         protected override void OnMouseUp(MouseEventArgs e) { _isDown = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -369,7 +518,7 @@ namespace AntigravityProxyApp
             }
 
             Color bg = !Enabled ? DisabledFill : (_isDown ? _pressed : (_isHover ? _hover : _fill));
-            Color bc = !Enabled ? _border : (_isHover ? _hoverBorder : _border);
+            Color bc = !Enabled ? _border : (Focused && ShowFocusCues ? FocusRingColor : (_isHover ? _hoverBorder : _border));
             Color fg = !Enabled ? DisabledText : ForeColor;
 
             var rect = new Rectangle(0, 0, Width - 1, Height - 1);
@@ -379,9 +528,10 @@ namespace AntigravityProxyApp
                 {
                     g.FillPath(brush, path);
                 }
-                if (BorderWidth > 0 && bc.A > 0)
+                int bw = (Focused && ShowFocusCues) ? Math.Max(1, BorderWidth) : BorderWidth;
+                if (bw > 0 && bc.A > 0)
                 {
-                    using (var pen = new Pen(bc, BorderWidth))
+                    using (var pen = new Pen(bc, bw))
                     {
                         g.DrawPath(pen, path);
                     }
@@ -400,6 +550,19 @@ namespace AntigravityProxyApp
                 TextRenderer.DrawText(g, Text, Font, textRect, fg,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.WordEllipsis);
             }
+            else if (IconKind != UiIconKind.None)
+            {
+                Size textSz = TextRenderer.MeasureText(g, Text, Font, new Size(Width, Height), TextFormatFlags.SingleLine);
+                int iconSize = 13;
+                int gap = 5;
+                int totalW = iconSize + gap + textSz.Width;
+                int startX = Math.Max(8, (Width - totalW) / 2);
+                int iconY = (Height - iconSize) / 2;
+                UiDraw.DrawIcon(g, IconKind, new RectangleF(startX, iconY, iconSize, iconSize), fg);
+                var textRect = new Rectangle(startX + iconSize + gap - 2, 0, Math.Max(0, Width - (startX + iconSize + gap) - 4), Height);
+                TextRenderer.DrawText(g, Text, Font, textRect, fg,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.WordEllipsis);
+            }
             else
             {
                 TextRenderer.DrawText(g, Text, Font, ClientRectangle, fg,
@@ -414,6 +577,7 @@ namespace AntigravityProxyApp
         public Color ItemForeColor { get; set; }
         public Color SelectedItemBackColor { get; set; }
         public Color SelectedItemForeColor { get; set; }
+        public Color BorderColor { get; set; }
 
         public UiComboBox()
         {
@@ -425,6 +589,40 @@ namespace AntigravityProxyApp
             ItemForeColor = Color.FromArgb(243, 244, 246);
             SelectedItemBackColor = Color.FromArgb(13, 148, 136);
             SelectedItemForeColor = Color.White;
+            BorderColor = Color.FromArgb(50, 58, 74);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == 0x000F) // WM_PAINT
+            {
+                using (var g = Graphics.FromHwnd(Handle))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    // Перекрываем системную светлую рамку и кнопку стрелки
+                    int btnW = SystemInformation.VerticalScrollBarWidth + 2;
+                    using (var fill = new SolidBrush(ItemBackColor))
+                    {
+                        g.FillRectangle(fill, Width - btnW, 1, btnW - 1, Height - 2);
+                    }
+                    // Аккуратный векторный шеврон вниз
+                    float cx = Width - btnW / 2f;
+                    float cy = Height / 2f;
+                    using (var pen = new Pen(ItemForeColor, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    {
+                        g.DrawLines(pen, new[] {
+                            new PointF(cx - 4f, cy - 1.5f),
+                            new PointF(cx, cy + 2.5f),
+                            new PointF(cx + 4f, cy - 1.5f)
+                        });
+                    }
+                    using (var bpen = new Pen(Focused ? SelectedItemBackColor : BorderColor, 1f))
+                    {
+                        g.DrawRectangle(bpen, 0, 0, Width - 1, Height - 1);
+                    }
+                }
+            }
         }
 
         protected override void OnDrawItem(DrawItemEventArgs e)
@@ -553,7 +751,7 @@ namespace AntigravityProxyApp
 
     public class AppCore
     {
-        public const string AppVersion = "1.4.1";
+        public const string AppVersion = "1.4.2";
         private const string RepoOwner = "dz633187-star";
         private const string RepoName = "antigravity-proxy";
 
@@ -2286,6 +2484,7 @@ namespace AntigravityProxyApp
             BackColor = _p.bg;
             Font = new Font("Segoe UI", 9f);
             AutoScaleMode = AutoScaleMode.None;
+            HandleCreated += (s, e) => UiDraw.ApplyWindowTheme(this, _p, _settings.theme == "dark");
 
             var lblTitle = new Label
             {
@@ -2440,6 +2639,7 @@ namespace AntigravityProxyApp
             BackColor = _p.bg;
             Font = new Font("Segoe UI", 9f);
             AutoScaleMode = AutoScaleMode.None;
+            HandleCreated += (s, e) => UiDraw.ApplyWindowTheme(this, _p, _settings.theme == "dark");
 
             BuildUI();
             RefreshList(0);
@@ -2788,6 +2988,7 @@ namespace AntigravityProxyApp
             BackColor = _p.bg;
             Font = new Font("Segoe UI", 9f);
             AutoScaleMode = AutoScaleMode.None;
+            HandleCreated += (s, e) => UiDraw.ApplyWindowTheme(this, _p, _settings.theme == "dark");
 
             BuildControls();
             RefreshList(_currentIdx);
@@ -3269,6 +3470,8 @@ namespace AntigravityProxyApp
             SwitchTab(0);
             InitTray();
 
+            HandleCreated += (s, e) => UiDraw.ApplyWindowTheme(this, _p, _settings.theme == "dark");
+
             Shown += async (s, e) =>
             {
                 Activate();
@@ -3327,9 +3530,9 @@ namespace AntigravityProxyApp
             Controls.Add(dotHeader);
             Controls.Add(lblHeaderStatus);
 
-            btnUpdate = new UiButton { Text = "Обновить", Location = new Point(226, 16), Size = new Size(90, 32), Radius = 7, Visible = false };
-            btnSettings = new UiButton { Text = "Настройки", Location = new Point(324, 16), Size = new Size(100, 32), Radius = 7 };
-            btnTheme = new UiButton { Text = "Светлая", Location = new Point(432, 16), Size = new Size(90, 32), Radius = 7 };
+            btnUpdate = new UiButton { Text = "Обновить", Location = new Point(216, 14), Size = new Size(96, 32), Radius = 7, IconKind = UiIconKind.ArrowUp, Visible = false };
+            btnSettings = new UiButton { Text = "Настройки", Location = new Point(318, 14), Size = new Size(106, 32), Radius = 7, IconKind = UiIconKind.Gear };
+            btnTheme = new UiButton { Text = "Светлая", Location = new Point(430, 14), Size = new Size(92, 32), Radius = 7, IconKind = UiIconKind.Sun };
             Controls.Add(btnUpdate);
             Controls.Add(btnSettings);
             Controls.Add(btnTheme);
@@ -3374,9 +3577,9 @@ namespace AntigravityProxyApp
             cardNode.Controls.Add(lblDetail);
             cardNode.Controls.Add(lblNodeMeta);
 
-            btnStatus = new UiButton { Text = "Обновить", Location = new Point(16, 92), Size = new Size(92, 28), Radius = 6 };
-            btnSpeed = new UiButton { Text = "Скорость", Location = new Point(114, 92), Size = new Size(92, 28), Radius = 6 };
-            cbActiveProxy = new UiComboBox { Location = new Point(214, 92), Size = new Size(274, 28), DropDownWidth = 300, Font = new Font("Segoe UI", 9f) };
+            btnStatus = new UiButton { Text = "Обновить", Location = new Point(16, 92), Size = new Size(96, 28), Radius = 6, IconKind = UiIconKind.Refresh };
+            btnSpeed = new UiButton { Text = "Скорость", Location = new Point(118, 92), Size = new Size(96, 28), Radius = 6, IconKind = UiIconKind.Bolt };
+            cbActiveProxy = new UiComboBox { Location = new Point(220, 92), Size = new Size(268, 28), DropDownWidth = 300, Font = new Font("Segoe UI", 9f) };
             cardNode.Controls.Add(btnStatus);
             cardNode.Controls.Add(btnSpeed);
             cardNode.Controls.Add(cbActiveProxy);
@@ -3395,9 +3598,10 @@ namespace AntigravityProxyApp
             btnCustomizeHome = new UiButton
             {
                 Text = "Настроить",
-                Location = new Point(398, 8),
-                Size = new Size(92, 24),
+                Location = new Point(392, 8),
+                Size = new Size(98, 24),
                 Radius = 6,
+                IconKind = UiIconKind.Sliders,
                 Font = new Font("Segoe UI", 8.25f)
             };
             cardLaunch.Controls.Add(lblLaunchTitle);
@@ -3409,7 +3613,7 @@ namespace AntigravityProxyApp
 
             dotPatch = new UiStatusDot { Location = new Point(16, 17), Size = new Size(14, 14) };
             lblPatch = new Label { Text = "Патч: проверка…", Location = new Point(36, 14), Size = new Size(340, 20), Font = new Font("Segoe UI Semibold", 9.25f) };
-            btnPatch = new UiButton { Text = "Патч", Location = new Point(398, 12), Size = new Size(90, 28), Radius = 6 };
+            btnPatch = new UiButton { Text = "Патч", Location = new Point(398, 12), Size = new Size(90, 28), Radius = 6, IconKind = UiIconKind.Shield };
             lblApp = new Label { Text = "", Location = new Point(18, 39), Size = new Size(468, 18), Font = new Font("Consolas", 8f) };
             btnSysProxy = new UiButton { Text = "Системный прокси: выкл", Location = new Point(16, 68), Size = new Size(260, 34), Radius = 7 };
             cardSys.Controls.Add(dotPatch);
@@ -3518,7 +3722,13 @@ namespace AntigravityProxyApp
 
         private void BuildServicesTab()
         {
-            cardSrvList = new UiCard { Location = new Point(18, 4), Size = new Size(504, 272), Radius = 10 };
+            cardSrvList = new UiCard
+            {
+                Location = new Point(18, 4),
+                Size = new Size(504, 272),
+                Radius = 10,
+                DividersY = new[] { 56, 106, 156, 206 }
+            };
             pnlServices.Controls.Add(cardSrvList);
 
             btnSrvRestartXray = new UiButton { Text = "Перезапуск" };
@@ -4286,6 +4496,7 @@ namespace AntigravityProxyApp
 
         private void ApplyTheme()
         {
+            UiDraw.ApplyWindowTheme(this, _p, _settings.theme == "dark");
             BackColor = _p.bg;
             pnlHome.BackColor = _p.bg;
             pnlApps.BackColor = _p.bg;
@@ -4337,6 +4548,7 @@ namespace AntigravityProxyApp
             StylePrimaryButton(btnUpdate);
 
             btnTheme.Text = (_settings.theme == "dark") ? "Светлая" : "Тёмная";
+            btnTheme.IconKind = (_settings.theme == "dark") ? UiIconKind.Sun : UiIconKind.Moon;
 
             if (cbActiveProxy != null)
             {
@@ -4346,6 +4558,7 @@ namespace AntigravityProxyApp
                 cbActiveProxy.ItemForeColor = _p.ink;
                 cbActiveProxy.SelectedItemBackColor = _p.accent;
                 cbActiveProxy.SelectedItemForeColor = Color.White;
+                cbActiveProxy.BorderColor = _p.secondaryBorder;
                 cbActiveProxy.Invalidate();
             }
 
