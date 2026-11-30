@@ -632,8 +632,11 @@ namespace AntigravityProxyApp
         public Color SelectedItemForeColor { get; set; }
         public Color BorderColor { get; set; }
 
+        public int Radius { get; set; }
+
         public UiComboBox()
         {
+            Radius = 6;
             DropDownStyle = ComboBoxStyle.DropDownList;
             DrawMode = DrawMode.OwnerDrawFixed;
             FlatStyle = FlatStyle.Flat;
@@ -653,6 +656,11 @@ namespace AntigravityProxyApp
                 using (var g = Graphics.FromHwnd(Handle))
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+                    Color parentBg = (Parent != null) ? Parent.BackColor : ItemBackColor;
+                    if (Parent is UiCard) parentBg = ((UiCard)Parent).FillColor;
+
                     // Перекрываем системную светлую рамку и кнопку стрелки со всех сторон
                     int btnW = SystemInformation.VerticalScrollBarWidth + 4;
                     using (var fill = new SolidBrush(ItemBackColor))
@@ -660,8 +668,9 @@ namespace AntigravityProxyApp
                         g.FillRectangle(fill, Width - btnW, 0, btnW, Height);
                         g.FillRectangle(fill, 0, 0, Width, 3);
                         g.FillRectangle(fill, 0, Height - 3, Width, 3);
-                        g.FillRectangle(fill, 0, 0, 3, Height);
+                        g.FillRectangle(fill, 0, 0, 4, Height);
                     }
+
                     // Аккуратный векторный шеврон вниз
                     float cx = Width - btnW / 2f;
                     float cy = Height / 2f;
@@ -673,9 +682,26 @@ namespace AntigravityProxyApp
                             new PointF(cx + 4f, cy - 1.5f)
                         });
                     }
-                    using (var bpen = new Pen(Focused ? SelectedItemBackColor : BorderColor, 1f))
+
+                    var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+                    using (var path = UiDraw.RoundRect(rect, Radius))
                     {
-                        g.DrawRectangle(bpen, 0, 0, Width - 1, Height - 1);
+                        // Закрашиваем внешние уголки цветом фона родителя
+                        var prevClip = g.Clip;
+                        using (var clipReg = new Region(new Rectangle(0, 0, Width, Height)))
+                        {
+                            clipReg.Exclude(path);
+                            using (var pb = new SolidBrush(parentBg))
+                            {
+                                g.FillRegion(pb, clipReg);
+                            }
+                        }
+                        g.Clip = prevClip;
+
+                        using (var bpen = new Pen(Focused ? SelectedItemBackColor : BorderColor, 1f))
+                        {
+                            g.DrawPath(bpen, path);
+                        }
                     }
                 }
             }
@@ -1049,7 +1075,7 @@ namespace AntigravityProxyApp
 
     public class AppCore
     {
-        public const string AppVersion = "1.5.1";
+        public const string AppVersion = "1.5.2";
         private const string RepoOwner = "dz633187-star";
         private const string RepoName = "antigravity-proxy";
 

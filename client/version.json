@@ -1,5 +1,5 @@
 {
-  "version": "1.5.1",
-  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.5.1/AntigravityProxy.exe",
-  "notes": "Исправлен значок в трее (чёткий векторный логотип с цветным огоньком без артефактов); скруглённые поля ввода UiInput с подсветкой фокуса в Настройках и Приложениях; убраны системные белые рамки у полей и ComboBox."
+  "version": "1.5.2",
+  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.5.2/AntigravityProxy.exe",
+  "notes": "Скруглённые углы у всех выпадающих списков (выбор прокси, список профилей, выбор протокола HTTP/SOCKS5) в едином стиле с кнопками и полями ввода."
 }
