@@ -216,13 +216,25 @@ namespace AntigravityProxyApp
         Moon,
         Sliders,
         Shield,
-        ArrowUp
+        ArrowUp,
+        ArrowLeft
+    }
+
+    public enum TrayStatus
+    {
+        Unknown,
+        Ok,
+        Warn,
+        Err
     }
 
     public static class UiDraw
     {
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool DestroyIcon(IntPtr hIcon);
 
         private const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
         private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
@@ -304,32 +316,53 @@ namespace AntigravityProxyApp
                         });
                         break;
                     case UiIconKind.Gear:
-                        g.DrawEllipse(pen, cx - 2.4f, cy - 2.4f, 4.8f, 4.8f);
-                        for (int a = 0; a < 360; a += 60)
+                        // Чёткая 8-зубцовая шестерёнка с центральным кольцом
+                        var gearPts = new PointF[16];
+                        float rOut = r.Width * 0.44f;
+                        float rIn = r.Width * 0.30f;
+                        for (int idx = 0; idx < 16; idx++)
                         {
-                            double rad = a * Math.PI / 180.0;
-                            float x1 = cx + (float)(Math.Cos(rad) * 3.8);
-                            float y1 = cy + (float)(Math.Sin(rad) * 3.8);
-                            float x2 = cx + (float)(Math.Cos(rad) * 5.6);
-                            float y2 = cy + (float)(Math.Sin(rad) * 5.6);
-                            g.DrawLine(pen, x1, y1, x2, y2);
+                            double ang = (idx * 22.5 - 90.0) * Math.PI / 180.0;
+                            float rad = (idx % 2 == 0) ? rOut : rIn;
+                            gearPts[idx] = new PointF(cx + (float)(Math.Cos(ang) * rad), cy + (float)(Math.Sin(ang) * rad));
                         }
+                        using (var gp = new GraphicsPath())
+                        {
+                            gp.AddClosedCurve(gearPts, 0.32f);
+                            g.DrawPath(pen, gp);
+                        }
+                        float hole = r.Width * 0.16f;
+                        g.DrawEllipse(pen, cx - hole, cy - hole, hole * 2f, hole * 2f);
                         break;
                     case UiIconKind.Sun:
-                        g.DrawEllipse(pen, cx - 2.3f, cy - 2.3f, 4.6f, 4.6f);
+                        float sunR = r.Width * 0.21f;
+                        g.DrawEllipse(pen, cx - sunR, cy - sunR, sunR * 2f, sunR * 2f);
+                        float ray1 = r.Width * 0.33f;
+                        float ray2 = r.Width * 0.45f;
                         for (int a = 0; a < 360; a += 45)
                         {
                             double rad = a * Math.PI / 180.0;
-                            float x1 = cx + (float)(Math.Cos(rad) * 4.0);
-                            float y1 = cy + (float)(Math.Sin(rad) * 4.0);
-                            float x2 = cx + (float)(Math.Cos(rad) * 5.6);
-                            float y2 = cy + (float)(Math.Sin(rad) * 5.6);
+                            float x1 = cx + (float)(Math.Cos(rad) * ray1);
+                            float y1 = cy + (float)(Math.Sin(rad) * ray1);
+                            float x2 = cx + (float)(Math.Cos(rad) * ray2);
+                            float y2 = cy + (float)(Math.Sin(rad) * ray2);
                             g.DrawLine(pen, x1, y1, x2, y2);
                         }
                         break;
                     case UiIconKind.Moon:
-                        g.DrawArc(pen, r.X + 2f, r.Y + 1.5f, r.Width - 4f, r.Height - 3f, 35, 225);
-                        g.DrawArc(pen, r.X + 4.5f, r.Y + 1.2f, r.Width - 5.5f, r.Height - 4.5f, 70, 155);
+                        // Чистый полумесяц через регион (разность двух окружностей)
+                        float mR = r.Width * 0.40f;
+                        using (var outer = new GraphicsPath())
+                        using (var inner = new GraphicsPath())
+                        {
+                            outer.AddEllipse(cx - mR, cy - mR, mR * 2f, mR * 2f);
+                            inner.AddEllipse(cx - mR * 0.35f, cy - mR * 1.25f, mR * 1.7f, mR * 1.7f);
+                            using (var reg = new Region(outer))
+                            {
+                                reg.Exclude(inner);
+                                g.FillRegion(brush, reg);
+                            }
+                        }
                         break;
                     case UiIconKind.Sliders:
                         g.DrawLine(pen, r.X + 1.5f, r.Y + 3.5f, r.Right - 1.5f, r.Y + 3.5f);
@@ -355,6 +388,14 @@ namespace AntigravityProxyApp
                             new PointF(cx - 3.2f, r.Y + 5.2f),
                             new PointF(cx, r.Y + 2f),
                             new PointF(cx + 3.2f, r.Y + 5.2f)
+                        });
+                        break;
+                    case UiIconKind.ArrowLeft:
+                        g.DrawLine(pen, r.Right - 2f, cy, r.X + 2f, cy);
+                        g.DrawLines(pen, new[] {
+                            new PointF(r.X + 5.2f, cy - 3.2f),
+                            new PointF(r.X + 2f, cy),
+                            new PointF(r.X + 5.2f, cy + 3.2f)
                         });
                         break;
                 }
@@ -554,16 +595,26 @@ namespace AntigravityProxyApp
             }
             else if (IconKind != UiIconKind.None)
             {
-                Size textSz = TextRenderer.MeasureText(g, Text, Font, new Size(Width, Height), TextFormatFlags.SingleLine);
-                int iconSize = 13;
-                int gap = 5;
-                int totalW = iconSize + gap + textSz.Width;
-                int startX = Math.Max(8, (Width - totalW) / 2);
-                int iconY = (Height - iconSize) / 2;
-                UiDraw.DrawIcon(g, IconKind, new RectangleF(startX, iconY, iconSize, iconSize), fg);
-                var textRect = new Rectangle(startX + iconSize + gap - 2, 0, Math.Max(0, Width - (startX + iconSize + gap) - 4), Height);
-                TextRenderer.DrawText(g, Text, Font, textRect, fg,
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.WordEllipsis);
+                if (string.IsNullOrEmpty(Text))
+                {
+                    int iconSize = 16;
+                    float ix = (Width - iconSize) / 2f;
+                    float iy = (Height - iconSize) / 2f;
+                    UiDraw.DrawIcon(g, IconKind, new RectangleF(ix, iy, iconSize, iconSize), fg);
+                }
+                else
+                {
+                    Size textSz = TextRenderer.MeasureText(g, Text, Font, new Size(Width, Height), TextFormatFlags.SingleLine);
+                    int iconSize = 13;
+                    int gap = 5;
+                    int totalW = iconSize + gap + textSz.Width;
+                    int startX = Math.Max(8, (Width - totalW) / 2);
+                    int iconY = (Height - iconSize) / 2;
+                    UiDraw.DrawIcon(g, IconKind, new RectangleF(startX, iconY, iconSize, iconSize), fg);
+                    var textRect = new Rectangle(startX + iconSize + gap - 2, 0, Math.Max(0, Width - (startX + iconSize + gap) - 4), Height);
+                    TextRenderer.DrawText(g, Text, Font, textRect, fg,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.WordEllipsis);
+                }
             }
             else
             {
@@ -947,7 +998,7 @@ namespace AntigravityProxyApp
 
     public class AppCore
     {
-        public const string AppVersion = "1.4.4";
+        public const string AppVersion = "1.5.0";
         private const string RepoOwner = "dz633187-star";
         private const string RepoName = "antigravity-proxy";
 
@@ -3624,6 +3675,8 @@ namespace AntigravityProxyApp
         private bool _isExiting = false;
         private bool _updatingProxyCb = false;
         private int _activeTab = 0;
+        private int _returnTab = 0;
+        private ToolTip _tip;
 
         // Header
         private Label lblTitle, lblHeaderStatus;
@@ -3634,7 +3687,24 @@ namespace AntigravityProxyApp
         // Tab bar
         private UiCard tabBar;
         private UiButton btnTabHome, btnTabApps, btnTabServices;
-        private Panel pnlHome, pnlApps, pnlServices;
+        private Panel pnlHome, pnlApps, pnlServices, pnlSettings, pnlDebug;
+
+        // Embedded Settings (Tab 3)
+        private List<ProxyItem> _setProxies = new List<ProxyItem>();
+        private int _setActiveIdx = 0;
+        private int _setCurrentIdx = 0;
+        private bool _updatingSetCb = false;
+        private UiCard cardSetProfile, cardSetOpts;
+        private UiComboBox cbSetList, cbSetProto;
+        private UiButton btnSetAdd, btnSetDel, btnSetActive, btnSetTest, btnSetSave, btnSetCancel, btnSetDebug;
+        private TextBox tbSetName, tbSetH, tbSetPt, tbSetU, tbSetPw;
+        private CheckBox chkSetAutoUpdate, chkSetAuthPac;
+        private Label lblSetTitle, lblSetNote, lblSetName, lblSetProto, lblSetH, lblSetPt, lblSetU, lblSetPw, lblSetOptsTitle;
+
+        // Embedded Debug (Tab 4)
+        private Label lblDbgTitle, lblDbgCopied;
+        private TextBox tbDbgReport;
+        private UiButton btnDbgBack, btnDbgCopy, btnDbgRefresh, btnDbgOpenLog;
 
         // Tab 0: Home
         private UiCard cardNode, cardLaunch, cardSys;
@@ -3666,6 +3736,11 @@ namespace AntigravityProxyApp
         private bool _conflictIsAgDns = false;
 
         private NotifyIcon notifyIcon;
+        private Icon _baseTrayIcon;
+        private Icon _currentTrayIcon;
+        private IntPtr _currentTrayHIcon = IntPtr.Zero;
+        private TrayStatus _lastTrayStatus = TrayStatus.Unknown;
+        private System.Windows.Forms.Timer _trayTimer;
 
         public MainForm()
         {
@@ -3683,6 +3758,11 @@ namespace AntigravityProxyApp
             {
                 try { Icon = new Icon(icoPath); } catch { }
             }
+            if (Icon == null)
+            {
+                try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            }
+            _baseTrayIcon = Icon ?? SystemIcons.Application;
 
             _settings = AppCore.LoadSettings();
             _p = Palette.Get(_settings.theme);
@@ -3756,12 +3836,17 @@ namespace AntigravityProxyApp
             Controls.Add(dotHeader);
             Controls.Add(lblHeaderStatus);
 
-            btnUpdate = new UiButton { Text = "Обновить", Location = new Point(216, 14), Size = new Size(96, 32), Radius = 7, IconKind = UiIconKind.ArrowUp, Visible = false };
-            btnSettings = new UiButton { Text = "Настройки", Location = new Point(318, 14), Size = new Size(106, 32), Radius = 7, IconKind = UiIconKind.Gear };
-            btnTheme = new UiButton { Text = "Светлая", Location = new Point(430, 14), Size = new Size(92, 32), Radius = 7, IconKind = UiIconKind.Sun };
+            btnUpdate = new UiButton { Text = "Обновить", Location = new Point(352, 14), Size = new Size(90, 32), Radius = 7, IconKind = UiIconKind.ArrowUp, Visible = false };
+            btnSettings = new UiButton { Text = "", Location = new Point(448, 14), Size = new Size(34, 32), Radius = 8, IconKind = UiIconKind.Gear };
+            btnTheme = new UiButton { Text = "", Location = new Point(488, 14), Size = new Size(34, 32), Radius = 8, IconKind = UiIconKind.Sun };
             Controls.Add(btnUpdate);
             Controls.Add(btnSettings);
             Controls.Add(btnTheme);
+
+            _tip = new ToolTip { InitialDelay = 300, ReshowDelay = 100 };
+            _tip.SetToolTip(btnSettings, "Настройки");
+            _tip.SetToolTip(btnTheme, "Переключить тему");
+            _tip.SetToolTip(btnUpdate, "Установить обновление");
 
             // === SEGMENTED TAB BAR ===
             tabBar = new UiCard { Location = new Point(18, 66), Size = new Size(504, 38), Radius = 9 };
@@ -3778,13 +3863,19 @@ namespace AntigravityProxyApp
             pnlHome = new Panel { Location = new Point(0, 114), Size = new Size(540, 474), AutoScroll = false };
             pnlApps = new Panel { Location = new Point(0, 114), Size = new Size(540, 474), Visible = false };
             pnlServices = new Panel { Location = new Point(0, 114), Size = new Size(540, 474), Visible = false };
+            pnlSettings = new Panel { Location = new Point(0, 114), Size = new Size(540, 474), Visible = false };
+            pnlDebug = new Panel { Location = new Point(0, 114), Size = new Size(540, 474), Visible = false };
             Controls.Add(pnlHome);
             Controls.Add(pnlApps);
             Controls.Add(pnlServices);
+            Controls.Add(pnlSettings);
+            Controls.Add(pnlDebug);
 
             BuildHomeTab();
             BuildAppsTab();
             BuildServicesTab();
+            BuildSettingsTab();
+            BuildDebugTab();
             WireEvents();
         }
 
@@ -4023,6 +4114,156 @@ namespace AntigravityProxyApp
             pnlServices.Controls.Add(lblVersion);
         }
 
+        private void BuildSettingsTab()
+        {
+            lblSetTitle = new Label
+            {
+                Text = "Профили прокси",
+                Location = new Point(18, 4),
+                Size = new Size(200, 20),
+                Font = new Font("Segoe UI Semibold", 10f)
+            };
+            pnlSettings.Controls.Add(lblSetTitle);
+
+            cbSetList = new UiComboBox
+            {
+                Location = new Point(18, 28),
+                Size = new Size(310, 28),
+                Font = new Font("Segoe UI", 9f)
+            };
+            btnSetAdd = new UiButton { Text = "+ Добавить", Location = new Point(336, 28), Size = new Size(96, 28), Radius = 6 };
+            btnSetDel = new UiButton { Text = "Удалить", Location = new Point(438, 28), Size = new Size(84, 28), Radius = 6 };
+            pnlSettings.Controls.Add(cbSetList);
+            pnlSettings.Controls.Add(btnSetAdd);
+            pnlSettings.Controls.Add(btnSetDel);
+
+            cardSetProfile = new UiCard { Location = new Point(18, 66), Size = new Size(504, 240), Radius = 10 };
+            pnlSettings.Controls.Add(cardSetProfile);
+
+            lblSetName = new Label { Text = "Имя профиля", Location = new Point(16, 12), Size = new Size(200, 16), Font = new Font("Segoe UI", 8.25f) };
+            tbSetName = new TextBox { Location = new Point(16, 30), Size = new Size(340, 24), BorderStyle = BorderStyle.FixedSingle };
+            cardSetProfile.Controls.Add(lblSetName);
+            cardSetProfile.Controls.Add(tbSetName);
+
+            lblSetProto = new Label { Text = "Протокол", Location = new Point(368, 12), Size = new Size(100, 16), Font = new Font("Segoe UI", 8.25f) };
+            cbSetProto = new UiComboBox { Location = new Point(368, 29), Size = new Size(120, 26), Font = new Font("Segoe UI", 9f) };
+            cbSetProto.Items.Add("HTTP");
+            cbSetProto.Items.Add("SOCKS5");
+            cardSetProfile.Controls.Add(lblSetProto);
+            cardSetProfile.Controls.Add(cbSetProto);
+
+            lblSetH = new Label { Text = "Сервер / Хост", Location = new Point(16, 62), Size = new Size(140, 16), Font = new Font("Segoe UI", 8.25f) };
+            tbSetH = new TextBox { Location = new Point(16, 80), Size = new Size(340, 24), BorderStyle = BorderStyle.FixedSingle, Font = new Font("Consolas", 9.5f) };
+            cardSetProfile.Controls.Add(lblSetH);
+            cardSetProfile.Controls.Add(tbSetH);
+
+            lblSetPt = new Label { Text = "Порт", Location = new Point(368, 62), Size = new Size(80, 16), Font = new Font("Segoe UI", 8.25f) };
+            tbSetPt = new TextBox { Location = new Point(368, 80), Size = new Size(120, 24), BorderStyle = BorderStyle.FixedSingle, Font = new Font("Consolas", 9.5f) };
+            cardSetProfile.Controls.Add(lblSetPt);
+            cardSetProfile.Controls.Add(tbSetPt);
+
+            lblSetU = new Label { Text = "Логин", Location = new Point(16, 112), Size = new Size(140, 16), Font = new Font("Segoe UI", 8.25f) };
+            tbSetU = new TextBox { Location = new Point(16, 130), Size = new Size(228, 24), BorderStyle = BorderStyle.FixedSingle };
+            cardSetProfile.Controls.Add(lblSetU);
+            cardSetProfile.Controls.Add(tbSetU);
+
+            lblSetPw = new Label { Text = "Пароль", Location = new Point(256, 112), Size = new Size(100, 16), Font = new Font("Segoe UI", 8.25f) };
+            tbSetPw = new TextBox { Location = new Point(256, 130), Size = new Size(232, 24), UseSystemPasswordChar = true, BorderStyle = BorderStyle.FixedSingle };
+            cardSetProfile.Controls.Add(lblSetPw);
+            cardSetProfile.Controls.Add(tbSetPw);
+
+            btnSetActive = new UiButton { Text = "Сделать активным", Location = new Point(16, 168), Size = new Size(228, 32), Radius = 6 };
+            btnSetTest = new UiButton { Text = "Проверить соединение", Location = new Point(256, 168), Size = new Size(232, 32), Radius = 6 };
+            cardSetProfile.Controls.Add(btnSetActive);
+            cardSetProfile.Controls.Add(btnSetTest);
+
+            lblSetNote = new Label
+            {
+                Text = "Проверка выполняется напрямую и не затрагивает активный Xray.",
+                Location = new Point(16, 208),
+                Size = new Size(472, 24),
+                Font = new Font("Segoe UI", 8.25f)
+            };
+            cardSetProfile.Controls.Add(lblSetNote);
+
+            cardSetOpts = new UiCard { Location = new Point(18, 316), Size = new Size(504, 90), Radius = 10 };
+            pnlSettings.Controls.Add(cardSetOpts);
+
+            lblSetOptsTitle = new Label
+            {
+                Text = "Поведение и браузер",
+                Location = new Point(16, 10),
+                Size = new Size(240, 18),
+                Font = new Font("Segoe UI Semibold", 9.25f)
+            };
+            chkSetAutoUpdate = new CheckBox
+            {
+                Text = "Проверять обновления автоматически при запуске",
+                Location = new Point(16, 34),
+                Size = new Size(470, 22)
+            };
+            chkSetAuthPac = new CheckBox
+            {
+                Text = "Проксировать вход в Google в браузере (PAC для Auth)",
+                Location = new Point(16, 58),
+                Size = new Size(470, 22)
+            };
+            cardSetOpts.Controls.Add(lblSetOptsTitle);
+            cardSetOpts.Controls.Add(chkSetAutoUpdate);
+            cardSetOpts.Controls.Add(chkSetAuthPac);
+
+            btnSetSave = new UiButton
+            {
+                Text = "Сохранить изменения",
+                Location = new Point(18, 418),
+                Size = new Size(192, 38),
+                Radius = 7,
+                Font = new Font("Segoe UI Semibold", 9.25f)
+            };
+            btnSetCancel = new UiButton { Text = "Назад", Location = new Point(220, 418), Size = new Size(106, 38), Radius = 7, IconKind = UiIconKind.ArrowLeft };
+            btnSetDebug = new UiButton { Text = "Отладка", Location = new Point(394, 418), Size = new Size(128, 38), Radius = 7 };
+            pnlSettings.Controls.Add(btnSetSave);
+            pnlSettings.Controls.Add(btnSetCancel);
+            pnlSettings.Controls.Add(btnSetDebug);
+        }
+
+        private void BuildDebugTab()
+        {
+            btnDbgBack = new UiButton { Text = "Назад", Location = new Point(18, 4), Size = new Size(92, 28), Radius = 6, IconKind = UiIconKind.ArrowLeft };
+            lblDbgTitle = new Label
+            {
+                Text = "Диагностический отчёт (пароли скрыты)",
+                Location = new Point(120, 8),
+                Size = new Size(400, 20),
+                Font = new Font("Segoe UI Semibold", 10f)
+            };
+            pnlDebug.Controls.Add(btnDbgBack);
+            pnlDebug.Controls.Add(lblDbgTitle);
+
+            tbDbgReport = new TextBox
+            {
+                Location = new Point(18, 40),
+                Size = new Size(504, 366),
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Both,
+                WordWrap = false,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Consolas", 8.25f),
+                Text = ""
+            };
+            pnlDebug.Controls.Add(tbDbgReport);
+
+            btnDbgCopy = new UiButton { Text = "Скопировать отчёт", Location = new Point(18, 418), Size = new Size(168, 36), Radius = 7, Font = new Font("Segoe UI Semibold", 9f) };
+            btnDbgRefresh = new UiButton { Text = "Обновить", Location = new Point(194, 418), Size = new Size(104, 36), Radius = 7, IconKind = UiIconKind.Refresh };
+            btnDbgOpenLog = new UiButton { Text = "Папка Xray", Location = new Point(306, 418), Size = new Size(104, 36), Radius = 7 };
+            lblDbgCopied = new Label { Text = "", Location = new Point(416, 426), Size = new Size(106, 20), Font = new Font("Segoe UI", 8.5f), TextAlign = ContentAlignment.MiddleRight };
+            pnlDebug.Controls.Add(btnDbgCopy);
+            pnlDebug.Controls.Add(btnDbgRefresh);
+            pnlDebug.Controls.Add(btnDbgOpenLog);
+            pnlDebug.Controls.Add(lblDbgCopied);
+        }
+
         private void WireEvents()
         {
             btnTabHome.Click += (s, e) => SwitchTab(0);
@@ -4037,34 +4278,203 @@ namespace AntigravityProxyApp
                 ApplyTheme();
             };
 
-            btnSettings.Click += async (s, e) =>
+            btnSettings.Click += (s, e) =>
             {
-                using (var dlg = new SettingsDialog(_settings, _p, Icon))
+                if (_activeTab == 3 || _activeTab == 4)
                 {
-                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    SwitchTab(_returnTab);
+                }
+                else
+                {
+                    _returnTab = (_activeTab >= 0 && _activeTab <= 2) ? _activeTab : 0;
+                    LoadSettingsPanel();
+                    SwitchTab(3);
+                }
+            };
+
+            cbSetList.SelectedIndexChanged += (s, e) =>
+            {
+                if (!_updatingSetCb && cbSetList.SelectedIndex >= 0)
+                {
+                    SaveSettingsFields();
+                    _setCurrentIdx = cbSetList.SelectedIndex;
+                    LoadSettingsFields(_setCurrentIdx);
+                }
+            };
+
+            btnSetAdd.Click += (s, e) =>
+            {
+                SaveSettingsFields();
+                var newItem = new ProxyItem { name = "Прокси " + (_setProxies.Count + 1), protocol = "http", host = "", port = "8000" };
+                _setProxies.Add(newItem);
+                _setCurrentIdx = _setProxies.Count - 1;
+                RefreshSettingsList(_setCurrentIdx);
+                LoadSettingsFields(_setCurrentIdx);
+                tbSetName.Focus();
+                tbSetName.SelectAll();
+                lblSetNote.Text = "Новый профиль создан. Заполните поля и сохраните изменения.";
+                lblSetNote.ForeColor = _p.muted;
+            };
+
+            btnSetDel.Click += (s, e) =>
+            {
+                if (_setProxies.Count <= 1)
+                {
+                    MessageBox.Show("Нельзя удалить единственный профиль.", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                int rem = _setCurrentIdx;
+                _setProxies.RemoveAt(rem);
+                if (_setActiveIdx == rem) _setActiveIdx = 0;
+                else if (_setActiveIdx > rem) _setActiveIdx--;
+                if (_setCurrentIdx >= _setProxies.Count) _setCurrentIdx = _setProxies.Count - 1;
+                RefreshSettingsList(_setCurrentIdx);
+                LoadSettingsFields(_setCurrentIdx);
+                lblSetNote.Text = "Профиль удалён.";
+                lblSetNote.ForeColor = _p.muted;
+            };
+
+            btnSetActive.Click += (s, e) =>
+            {
+                SaveSettingsFields();
+                _setActiveIdx = _setCurrentIdx;
+                RefreshSettingsList(_setCurrentIdx);
+                UpdateSettingsActiveButton(_setCurrentIdx);
+                lblSetNote.Text = string.Format("«{0}» выбран активным. Нажмите «Сохранить изменения».", _setProxies[_setCurrentIdx].name);
+                lblSetNote.ForeColor = _p.accent;
+            };
+
+            btnSetTest.Click += async (s, e) =>
+            {
+                SaveSettingsFields();
+                var cur = _setProxies[_setCurrentIdx];
+                if (string.IsNullOrEmpty(cur.host))
+                {
+                    lblSetNote.Text = "Укажите адрес сервера перед проверкой.";
+                    lblSetNote.ForeColor = _p.err;
+                    return;
+                }
+                btnSetTest.Enabled = false;
+                btnSetTest.Text = "Проверка…";
+                lblSetNote.Text = string.Format("Проверка {0} ({1}://{2}:{3})…", cur.name, cur.NormalizedProtocol(), cur.host, cur.port);
+                lblSetNote.ForeColor = _p.warn;
+
+                try
+                {
+                    string proto = cur.NormalizedProtocol();
+                    var info = await Task.Run(() => AppCore.CheckDirectProxyInfo(cur.host, cur.port, cur.user, cur.pass, proto));
+                    if (info.Ok)
                     {
-                        _settings = AppCore.LoadSettings();
-                        _p = Palette.Get(_settings.theme);
-                        ApplyTheme();
-                        RefreshProxyComboBox();
-                        if (string.IsNullOrEmpty(AppCore.FindXrayExe()))
+                        if (proto == "socks")
                         {
-                            await EnsureXrayInstalledAndStartAsync();
+                            lblSetNote.Text = string.Format("Готово: {0} ({1} мс)", info.Note, info.PingMs);
+                            lblSetNote.ForeColor = _p.ok;
                         }
                         else
                         {
-                            await Task.Run(() =>
-                            {
-                                EnsureActiveProxySynced();
-                                PacServer.SyncState(_settings.authBrowserProxy != false);
-                            });
-                            UpdateStatusAsync();
+                            string loc = string.IsNullOrEmpty(info.Country) ? "" : string.Format(" ({0}, {1})", info.Country, info.City);
+                            lblSetNote.Text = string.Format("OK: {0}{1} · {2} мс · замер скорости…", info.Ip, loc, info.PingMs);
+                            lblSetNote.ForeColor = _p.ok;
+
+                            var sp = await Task.Run(() => AppCore.MeasureSpeed(cur.host, cur.port, cur.user, cur.pass));
+                            string spStr = sp.Ok ? string.Format(" · {0} Мбит/с", sp.Mbps) : "";
+                            lblSetNote.Text = string.Format("OK: {0}{1} · {2} мс{3}", info.Ip, loc, info.PingMs, spStr);
+                            lblSetNote.ForeColor = _p.ok;
                         }
-                        PacServer.SyncState(_settings.authBrowserProxy != false);
-                        UpdatePatch();
-                        if (_activeTab == 2) RefreshServicesAsync();
+                    }
+                    else
+                    {
+                        lblSetNote.Text = "Ошибка: " + info.Error;
+                        lblSetNote.ForeColor = _p.err;
                     }
                 }
+                catch (Exception ex)
+                {
+                    lblSetNote.Text = "Ошибка: " + ex.Message;
+                    lblSetNote.ForeColor = _p.err;
+                }
+                finally
+                {
+                    btnSetTest.Enabled = true;
+                    btnSetTest.Text = "Проверить соединение";
+                }
+            };
+
+            btnSetSave.Click += async (s, e) =>
+            {
+                SaveSettingsFields();
+                bool hasHost = false;
+                foreach (var px in _setProxies)
+                {
+                    if (!string.IsNullOrEmpty(px.host)) { hasHost = true; break; }
+                }
+                if (!hasHost)
+                {
+                    lblSetNote.Text = "Укажите адрес сервера хотя бы для одного профиля.";
+                    lblSetNote.ForeColor = _p.err;
+                    return;
+                }
+
+                _settings.proxies = _setProxies;
+                _settings.activeProxyIndex = _setActiveIdx;
+                _settings.autoCheckUpdates = chkSetAutoUpdate.Checked;
+                _settings.authBrowserProxy = chkSetAuthPac.Checked;
+                AppCore.SaveSettings(_settings);
+
+                _settings = AppCore.LoadSettings();
+                RefreshProxyComboBox();
+                SwitchTab(_returnTab);
+
+                if (string.IsNullOrEmpty(AppCore.FindXrayExe()))
+                {
+                    await EnsureXrayInstalledAndStartAsync();
+                }
+                else
+                {
+                    await Task.Run(() =>
+                    {
+                        EnsureActiveProxySynced();
+                        PacServer.SyncState(_settings.authBrowserProxy != false);
+                    });
+                    UpdateStatusAsync();
+                }
+                UpdatePatch();
+                if (_activeTab == 2) RefreshServicesAsync();
+            };
+
+            btnSetCancel.Click += (s, e) => SwitchTab(_returnTab);
+
+            btnSetDebug.Click += (s, e) =>
+            {
+                SwitchTab(4);
+                LoadDebugReportAsync();
+            };
+
+            btnDbgBack.Click += (s, e) => SwitchTab(3);
+
+            btnDbgCopy.Click += (s, e) =>
+            {
+                try
+                {
+                    if (!string.IsNullOrEmpty(tbDbgReport.Text))
+                    {
+                        Clipboard.SetText(tbDbgReport.Text);
+                        lblDbgCopied.Text = "Скопировано";
+                    }
+                }
+                catch { }
+            };
+
+            btnDbgRefresh.Click += (s, e) => LoadDebugReportAsync();
+
+            btnDbgOpenLog.Click += (s, e) =>
+            {
+                try
+                {
+                    string dir = Directory.Exists(AppCore.XrayDir) ? AppCore.XrayDir : Path.GetTempPath();
+                    Process.Start("explorer.exe", "\"" + dir + "\"");
+                }
+                catch { }
             };
 
             cbActiveProxy.SelectedIndexChanged += (s, e) =>
@@ -4519,6 +4929,8 @@ namespace AntigravityProxyApp
                 pnlHome.Size = new Size(540, desiredClientH - 114);
                 pnlApps.Size = new Size(540, desiredClientH - 114);
                 pnlServices.Size = new Size(540, desiredClientH - 114);
+                pnlSettings.Size = new Size(540, desiredClientH - 114);
+                pnlDebug.Size = new Size(540, desiredClientH - 114);
             }
             cardLaunch.Invalidate();
         }
@@ -4684,12 +5096,114 @@ namespace AntigravityProxyApp
             }
         }
 
+        private void LoadSettingsPanel()
+        {
+            _setProxies = new List<ProxyItem>();
+            foreach (var px in _settings.proxies) _setProxies.Add(px.Clone());
+            if (_setProxies.Count == 0) _setProxies.Add(new ProxyItem());
+            _setActiveIdx = _settings.activeProxyIndex;
+            if (_setActiveIdx < 0 || _setActiveIdx >= _setProxies.Count) _setActiveIdx = 0;
+            _setCurrentIdx = _setActiveIdx;
+            chkSetAutoUpdate.Checked = (_settings.autoCheckUpdates != false);
+            chkSetAuthPac.Checked = (_settings.authBrowserProxy != false);
+            lblSetNote.Text = "Проверка выполняется напрямую и не затрагивает активный Xray.";
+            lblSetNote.ForeColor = _p.muted;
+            RefreshSettingsList(_setCurrentIdx);
+            LoadSettingsFields(_setCurrentIdx);
+        }
+
+        private void SaveSettingsFields()
+        {
+            if (_setCurrentIdx >= 0 && _setCurrentIdx < _setProxies.Count)
+            {
+                var cur = _setProxies[_setCurrentIdx];
+                cur.name = tbSetName.Text.Trim();
+                cur.protocol = (cbSetProto.SelectedIndex == 1) ? "socks" : "http";
+                cur.host = tbSetH.Text.Trim();
+                cur.port = tbSetPt.Text.Trim();
+                cur.user = tbSetU.Text.Trim();
+                cur.pass = tbSetPw.Text;
+            }
+        }
+
+        private void LoadSettingsFields(int idx)
+        {
+            if (idx >= 0 && idx < _setProxies.Count)
+            {
+                var cur = _setProxies[idx];
+                tbSetName.Text = cur.name ?? "";
+                cbSetProto.SelectedIndex = (cur.NormalizedProtocol() == "socks") ? 1 : 0;
+                tbSetH.Text = cur.host ?? "";
+                tbSetPt.Text = cur.port ?? "";
+                tbSetU.Text = cur.user ?? "";
+                tbSetPw.Text = cur.pass ?? "";
+                UpdateSettingsActiveButton(idx);
+            }
+        }
+
+        private void UpdateSettingsActiveButton(int idx)
+        {
+            if (idx == _setActiveIdx)
+            {
+                btnSetActive.Text = "Текущий активный";
+                StylePrimaryButton(btnSetActive);
+                btnSetActive.DotColor = Color.White;
+            }
+            else
+            {
+                btnSetActive.Text = "Сделать активным";
+                btnSetActive.DotColor = Color.Transparent;
+                StyleSecondaryButton(btnSetActive);
+            }
+            btnSetActive.Invalidate();
+        }
+
+        private void RefreshSettingsList(int selIdx)
+        {
+            _updatingSetCb = true;
+            try
+            {
+                cbSetList.Items.Clear();
+                for (int i = 0; i < _setProxies.Count; i++)
+                {
+                    var item = _setProxies[i];
+                    string mark = (i == _setActiveIdx) ? "[Активный] " : "";
+                    string n = !string.IsNullOrEmpty(item.name) ? item.name : ("Прокси " + (i + 1));
+                    string proto = item.NormalizedProtocol().ToUpperInvariant();
+                    string h = !string.IsNullOrEmpty(item.host) ? string.Format("{0}://{1}:{2}", proto, item.host, item.port) : "не задан";
+                    cbSetList.Items.Add(string.Format("{0}{1} — {2}", mark, n, h));
+                }
+                if (selIdx >= 0 && selIdx < _setProxies.Count)
+                    cbSetList.SelectedIndex = selIdx;
+                else if (_setProxies.Count > 0)
+                    cbSetList.SelectedIndex = 0;
+            }
+            finally
+            {
+                _updatingSetCb = false;
+            }
+        }
+
+        private async void LoadDebugReportAsync()
+        {
+            btnDbgRefresh.Enabled = false;
+            lblDbgCopied.Text = "";
+            tbDbgReport.Text = "Сбор отладочной информации (проверка портов, Xray, патча)…";
+            string report = await Task.Run(() => AppCore.BuildDiagnosticsReport(_settings));
+            tbDbgReport.Text = report;
+            tbDbgReport.SelectionStart = 0;
+            tbDbgReport.SelectionLength = 0;
+            btnDbgRefresh.Enabled = true;
+        }
+
         private void SwitchTab(int tabIndex)
         {
             _activeTab = tabIndex;
             pnlHome.Visible = (tabIndex == 0);
             pnlApps.Visible = (tabIndex == 1);
             pnlServices.Visible = (tabIndex == 2);
+            pnlSettings.Visible = (tabIndex == 3);
+            pnlDebug.Visible = (tabIndex == 4);
             StyleTabs();
             if (tabIndex == 2) RefreshServicesAsync();
         }
@@ -4721,6 +5235,13 @@ namespace AntigravityProxyApp
                     tabs[i].Font = new Font("Segoe UI", 9f);
                 }
                 tabs[i].Invalidate();
+            }
+
+            if (btnSettings != null)
+            {
+                if (_activeTab == 3 || _activeTab == 4) StylePrimaryButton(btnSettings);
+                else StyleSecondaryButton(btnSettings);
+                btnSettings.Invalidate();
             }
         }
 
@@ -4755,11 +5276,13 @@ namespace AntigravityProxyApp
             pnlHome.BackColor = _p.bg;
             pnlApps.BackColor = _p.bg;
             pnlServices.BackColor = _p.bg;
+            pnlSettings.BackColor = _p.bg;
+            pnlDebug.BackColor = _p.bg;
 
             tabBar.FillColor = _p.elevated;
             tabBar.BorderColor = _p.border;
 
-            UiCard[] cards = { cardNode, cardLaunch, cardSys, cardRunAny, cardSavedApps, cardSrvList, cardSrvProcs };
+            UiCard[] cards = { cardNode, cardLaunch, cardSys, cardRunAny, cardSavedApps, cardSrvList, cardSrvProcs, cardSetProfile, cardSetOpts };
             foreach (var c in cards)
             {
                 c.FillColor = _p.card;
@@ -4767,19 +5290,23 @@ namespace AntigravityProxyApp
                 c.BackColor = _p.card;
             }
 
-            Label[] inkLabels = { lblTitle, lblStatus, lblLaunchTitle, lblRunTitle, lblSavedTitle, lblSrvHttp, lblSrvSocks, lblSrvSys, lblSrvPac, lblSrvDns, lblSrvPatch, lblSrvProcsTitle };
+            Label[] inkLabels = { lblTitle, lblStatus, lblLaunchTitle, lblRunTitle, lblSavedTitle, lblSrvHttp, lblSrvSocks, lblSrvSys, lblSrvPac, lblSrvDns, lblSrvPatch, lblSrvProcsTitle, lblSetTitle, lblSetOptsTitle, lblDbgTitle };
             foreach (var l in inkLabels) { l.ForeColor = _p.ink; l.BackColor = Color.Transparent; }
 
-            Label[] mutedLabels = { lblHeaderStatus, lblDetail, lblNodeMeta, lblPatch, lblApp, lblRunPath, lblRunArgs, lblRunFeedback, lblSrvHttpVal, lblSrvSocksVal, lblSrvSysVal, lblSrvPacVal, lblSrvDnsVal, lblSrvPatchVal, lblSrvProcsVal, lblSrvConflict, lblVersion };
+            Label[] mutedLabels = { lblHeaderStatus, lblDetail, lblNodeMeta, lblPatch, lblApp, lblRunPath, lblRunArgs, lblRunFeedback, lblSrvHttpVal, lblSrvSocksVal, lblSrvSysVal, lblSrvPacVal, lblSrvDnsVal, lblSrvPatchVal, lblSrvProcsVal, lblSrvConflict, lblVersion, lblSetNote, lblSetName, lblSetProto, lblSetH, lblSetPt, lblSetU, lblSetPw };
             foreach (var l in mutedLabels) { l.ForeColor = _p.muted; l.BackColor = Color.Transparent; }
+            lblDbgCopied.ForeColor = _p.ok;
+            lblDbgCopied.BackColor = Color.Transparent;
 
             chkChromiumFlag.ForeColor = _p.muted;
             chkChromiumFlag.BackColor = Color.Transparent;
+            chkSetAutoUpdate.ForeColor = _p.muted;
+            chkSetAutoUpdate.BackColor = Color.Transparent;
+            chkSetAuthPac.ForeColor = _p.muted;
+            chkSetAuthPac.BackColor = Color.Transparent;
 
-            tbAppPath.BackColor = _p.inputBg;
-            tbAppPath.ForeColor = _p.ink;
-            tbAppArgs.BackColor = _p.inputBg;
-            tbAppArgs.ForeColor = _p.ink;
+            TextBox[] tbs = { tbAppPath, tbAppArgs, tbSetName, tbSetH, tbSetPt, tbSetU, tbSetPw, tbDbgReport };
+            foreach (var tb in tbs) { tb.BackColor = _p.inputBg; tb.ForeColor = _p.ink; }
 
             lbSavedApps.BackColor = _p.inputBg;
             lbSavedApps.ItemBackColor = _p.inputBg;
@@ -4788,7 +5315,7 @@ namespace AntigravityProxyApp
             lbSavedApps.SelectedItemBackColor = _p.accent;
             lbSavedApps.SelectedItemForeColor = Color.White;
 
-            UiButton[] secButtons = { btnSettings, btnTheme, btnStatus, btnSpeed, btnCustomizeHome, btnPatch, btnBrowseApp, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvRefresh, btnCheckUpdate, btnClearEnv };
+            UiButton[] secButtons = { btnSettings, btnTheme, btnStatus, btnSpeed, btnCustomizeHome, btnPatch, btnBrowseApp, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvRefresh, btnCheckUpdate, btnClearEnv, btnSetAdd, btnSetDel, btnSetTest, btnSetCancel, btnSetDebug, btnDbgBack, btnDbgRefresh, btnDbgOpenLog };
             foreach (var b in secButtons) StyleSecondaryButton(b);
 
             foreach (var hb in _homeActionButtons)
@@ -4800,20 +5327,26 @@ namespace AntigravityProxyApp
 
             StylePrimaryButton(btnRunAny);
             StylePrimaryButton(btnUpdate);
+            StylePrimaryButton(btnSetSave);
+            StylePrimaryButton(btnDbgCopy);
+            UpdateSettingsActiveButton(_setCurrentIdx);
 
-            btnTheme.Text = (_settings.theme == "dark") ? "Светлая" : "Тёмная";
+            btnTheme.Text = "";
             btnTheme.IconKind = (_settings.theme == "dark") ? UiIconKind.Sun : UiIconKind.Moon;
+            if (_tip != null) _tip.SetToolTip(btnTheme, (_settings.theme == "dark") ? "Светлая тема" : "Тёмная тема");
 
-            if (cbActiveProxy != null)
+            UiComboBox[] combos = { cbActiveProxy, cbSetList, cbSetProto };
+            foreach (var cb in combos)
             {
-                cbActiveProxy.BackColor = _p.elevated;
-                cbActiveProxy.ForeColor = _p.ink;
-                cbActiveProxy.ItemBackColor = _p.elevated;
-                cbActiveProxy.ItemForeColor = _p.ink;
-                cbActiveProxy.SelectedItemBackColor = _p.accent;
-                cbActiveProxy.SelectedItemForeColor = Color.White;
-                cbActiveProxy.BorderColor = _p.secondaryBorder;
-                cbActiveProxy.Invalidate();
+                if (cb == null) continue;
+                cb.BackColor = _p.elevated;
+                cb.ForeColor = _p.ink;
+                cb.ItemBackColor = _p.elevated;
+                cb.ItemForeColor = _p.ink;
+                cb.SelectedItemBackColor = _p.accent;
+                cb.SelectedItemForeColor = Color.White;
+                cb.BorderColor = _p.secondaryBorder;
+                cb.Invalidate();
             }
 
             StyleTabs();
@@ -5009,6 +5542,7 @@ namespace AntigravityProxyApp
                 btnStatus.Text = "Скачать Xray";
                 StylePrimaryButton(btnStatus);
                 btnStatus.Invalidate();
+                UpdateTrayIcon(TrayStatus.Warn, "Antigravity Proxy — требуется Xray");
                 return;
             }
             else
@@ -5029,6 +5563,7 @@ namespace AntigravityProxyApp
                     ? AppCore.LastXrayError
                     : "Откройте «Настройки» и сохраните параметры прокси";
                 lblNodeMeta.Text = string.Format("{0} ({1} · {2})", proxyName, proto, where);
+                UpdateTrayIcon(TrayStatus.Err, "Antigravity Proxy — Остановлен");
                 return;
             }
 
@@ -5037,6 +5572,7 @@ namespace AntigravityProxyApp
             dotNode.DotColor = _p.warn;
             dotHeader.DotColor = _p.warn;
             lblHeaderStatus.Text = "Xray :10809 · проверка…";
+            UpdateTrayIcon(TrayStatus.Warn, "Antigravity Proxy — Проверка…");
 
             var res = await Task.Run(() => AppCore.CheckDirectProxyInfo("127.0.0.1", "10809", "", "", "http"));
             if (res.Ok)
@@ -5049,6 +5585,8 @@ namespace AntigravityProxyApp
                 lblHeaderStatus.Text = string.Format("Xray активен · {0} ({1} мс)", res.Ip, res.PingMs);
                 lblDetail.Text = string.Format("{0}{1}  |  {2} мс", res.Ip, loc, res.PingMs);
                 lblNodeMeta.Text = string.Format("{0} ({1} · {2})", proxyName, proto, where);
+                string tip = string.Format("Antigravity Proxy — Работает ({0}, {1} мс)", res.Ip, res.PingMs);
+                UpdateTrayIcon(TrayStatus.Ok, tip);
             }
             else
             {
@@ -5059,6 +5597,7 @@ namespace AntigravityProxyApp
                 lblHeaderStatus.Text = "Xray :10809 · нет ответа выхода";
                 lblDetail.Text = string.Format("{0} ({1} · {2})", proxyName, proto, where);
                 lblNodeMeta.Text = res.Error ?? "";
+                UpdateTrayIcon(TrayStatus.Warn, "Antigravity Proxy — нет ответа выхода");
             }
         }
 
@@ -5382,14 +5921,98 @@ namespace AntigravityProxyApp
             }
         }
 
+        private void UpdateTrayIcon(TrayStatus status, string tooltip)
+        {
+            if (notifyIcon == null) return;
+            try
+            {
+                if (!string.IsNullOrEmpty(tooltip))
+                {
+                    notifyIcon.Text = tooltip.Length > 63 ? tooltip.Substring(0, 63) : tooltip;
+                }
+
+                if (_lastTrayStatus == status && _currentTrayIcon != null) return;
+                _lastTrayStatus = status;
+
+                Color dotColor = _p.muted;
+                if (status == TrayStatus.Ok) dotColor = Color.FromArgb(34, 197, 94);
+                else if (status == TrayStatus.Warn) dotColor = Color.FromArgb(245, 158, 11);
+                else if (status == TrayStatus.Err) dotColor = Color.FromArgb(239, 68, 68);
+
+                using (var bmp = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.Clear(Color.Transparent);
+
+                    if (_baseTrayIcon != null)
+                    {
+                        using (var baseBmp = _baseTrayIcon.ToBitmap())
+                        {
+                            g.DrawImage(baseBmp, new Rectangle(0, 0, 32, 32));
+                        }
+                    }
+
+                    if (status != TrayStatus.Unknown)
+                    {
+                        // Контрастная тёмная подложка и яркий огонёк в правом нижнем углу
+                        using (var rim = new SolidBrush(Color.FromArgb(245, 15, 17, 21)))
+                        {
+                            g.FillEllipse(rim, 17, 17, 15, 15);
+                        }
+                        using (var core = new SolidBrush(dotColor))
+                        {
+                            g.FillEllipse(core, 19, 19, 11, 11);
+                        }
+                        using (var sheen = new SolidBrush(Color.FromArgb(110, 255, 255, 255)))
+                        {
+                            g.FillEllipse(sheen, 21, 21, 3.5f, 3.5f);
+                        }
+                    }
+
+                    IntPtr hIcon = bmp.GetHicon();
+                    Icon newIcon = Icon.FromHandle(hIcon);
+                    notifyIcon.Icon = newIcon;
+
+                    if (_currentTrayIcon != null)
+                    {
+                        try { _currentTrayIcon.Dispose(); } catch { }
+                    }
+                    if (_currentTrayHIcon != IntPtr.Zero)
+                    {
+                        try { UiDraw.DestroyIcon(_currentTrayHIcon); } catch { }
+                    }
+                    _currentTrayIcon = newIcon;
+                    _currentTrayHIcon = hIcon;
+                }
+            }
+            catch { }
+        }
+
         private void InitTray()
         {
             notifyIcon = new NotifyIcon
             {
-                Icon = (Icon != null) ? Icon : SystemIcons.Application,
+                Icon = _baseTrayIcon,
                 Text = "Antigravity Proxy",
                 Visible = true
             };
+
+            _trayTimer = new System.Windows.Forms.Timer { Interval = 15000 };
+            _trayTimer.Tick += async (s, e) =>
+            {
+                bool up = await Task.Run(() => AppCore.TestPort(10809, 250));
+                if (!up && _lastTrayStatus != TrayStatus.Err)
+                {
+                    UpdateTrayIcon(TrayStatus.Err, "Antigravity Proxy — Остановлен");
+                }
+                else if (up && _lastTrayStatus == TrayStatus.Err)
+                {
+                    UpdateStatusAsync();
+                }
+            };
+            _trayTimer.Start();
 
             var trayMenu = new ContextMenuStrip();
             var miOpen = trayMenu.Items.Add("Открыть");
@@ -5417,7 +6040,9 @@ namespace AntigravityProxyApp
             miSettings.Click += (s, e) =>
             {
                 showForm();
-                btnSettings.PerformClick();
+                _returnTab = (_activeTab >= 0 && _activeTab <= 2) ? _activeTab : 0;
+                LoadSettingsPanel();
+                SwitchTab(3);
             };
             miUpdate.Click += (s, e) =>
             {
@@ -5427,9 +6052,14 @@ namespace AntigravityProxyApp
             miExit.Click += (s, e) =>
             {
                 PacServer.StopAndCleanup();
+                if (_trayTimer != null) _trayTimer.Stop();
                 _isExiting = true;
                 notifyIcon.Visible = false;
                 notifyIcon.Dispose();
+                if (_currentTrayHIcon != IntPtr.Zero)
+                {
+                    try { UiDraw.DestroyIcon(_currentTrayHIcon); } catch { }
+                }
                 Application.Exit();
             };
         }

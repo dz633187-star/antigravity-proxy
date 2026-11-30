@@ -1,5 +1,5 @@
 {
-  "version": "1.4.4",
-  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.4.4/AntigravityProxy.exe",
-  "notes": "Умный PAC-прокси для входа в аккаунт через браузер: когда Antigravity открывает браузер по умолчанию для авторизации, домены Google Auth и Antigravity автоматически идут через прокси, а весь остальной трафик (YouTube, игры, сайты) — напрямую."
+  "version": "1.5.0",
+  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.5.0/AntigravityProxy.exe",
+  "notes": "Настройки и Отладка открываются прямо внутри основного окна; компактные векторные иконочные кнопки Настроек и смены темы в шапке; живой индикатор статуса прокси (зелёный/жёлтый/красный огонёк) на значке в трее."
 }
