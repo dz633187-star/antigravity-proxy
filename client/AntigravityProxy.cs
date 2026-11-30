@@ -125,6 +125,7 @@ namespace AntigravityProxyApp
         public List<HomeButtonItem> homeButtons { get; set; }
         public bool? showPatchCard { get; set; }
         public bool? autoCheckUpdates { get; set; }
+        public bool? authBrowserProxy { get; set; }
 
         public AppSettings()
         {
@@ -135,6 +136,7 @@ namespace AntigravityProxyApp
             homeButtons = new List<HomeButtonItem>();
             showPatchCard = true;
             autoCheckUpdates = true;
+            authBrowserProxy = true;
         }
     }
 
@@ -738,7 +740,199 @@ namespace AntigravityProxyApp
         public bool TelegramRunning { get; set; }
         public bool OpenCodeRunning { get; set; }
         public bool AgUnlockerConflict { get; set; }
+        public bool PacRunning { get; set; }
+        public int PacPort { get; set; }
+        public string AutoConfigUrl { get; set; }
         public List<string> GlobalProxyEnvVars { get; set; }
+    }
+
+    public static class PacServer
+    {
+        private static readonly object _lock = new object();
+        private static TcpListener _listener;
+        private static volatile bool _running = false;
+        public static int Port { get; private set; }
+        public static bool IsRunning { get { return _running; } }
+
+        private const string PacMarker = "/agproxy.pac";
+
+        public static string BuildPacScript()
+        {
+            if (!AppCore.TestPort(10809, 150))
+            {
+                return "function FindProxyForURL(url, host) { return \"DIRECT\"; }\n";
+            }
+            return
+                "function FindProxyForURL(url, host) {\n" +
+                "  if (isPlainHostName(host) || host == \"localhost\" || shExpMatch(host, \"127.*\") || shExpMatch(host, \"192.168.*\") || shExpMatch(host, \"10.*\")) {\n" +
+                "    return \"DIRECT\";\n" +
+                "  }\n" +
+                "  var h = host.toLowerCase();\n" +
+                "  if (h == \"accounts.google.com\" || h == \"accounts.youtube.com\" || h == \"myaccount.google.com\" ||\n" +
+                "      h == \"oauth2.googleapis.com\" || h == \"apis.google.com\" || h == \"people.googleapis.com\" || h == \"www.googleapis.com\" ||\n" +
+                "      h == \"ssl.gstatic.com\" || h == \"www.gstatic.com\" || h == \"fonts.gstatic.com\" || h == \"lh3.googleusercontent.com\" ||\n" +
+                "      h == \"antigravity.google\" || dnsDomainIs(h, \".antigravity.google\") ||\n" +
+                "      h == \"aistudio.google.com\" || h == \"makersuite.google.com\" || h == \"gemini.google.com\" ||\n" +
+                "      h == \"cloudcode-pa.googleapis.com\" || h == \"daily-cloudcode-pa.googleapis.com\" || h == \"generativelanguage.googleapis.com\") {\n" +
+                "    return \"PROXY 127.0.0.1:10809; DIRECT\";\n" +
+                "  }\n" +
+                "  return \"DIRECT\";\n" +
+                "}\n";
+        }
+
+        public static bool EnsureStarted()
+        {
+            lock (_lock)
+            {
+                if (_running && _listener != null) return true;
+                for (int p = 10810; p <= 10819; p++)
+                {
+                    try
+                    {
+                        var l = new TcpListener(IPAddress.Loopback, p);
+                        l.Start();
+                        _listener = l;
+                        Port = p;
+                        _running = true;
+                        var th = new System.Threading.Thread(AcceptLoop) { IsBackground = true, Name = "PacServer" };
+                        th.Start();
+                        AppCore.Log("PacServer started on 127.0.0.1:" + p);
+                        return true;
+                    }
+                    catch { }
+                }
+                return false;
+            }
+        }
+
+        private static void AcceptLoop()
+        {
+            while (_running)
+            {
+                TcpListener l;
+                lock (_lock) { l = _listener; }
+                if (l == null) break;
+                try
+                {
+                    var client = l.AcceptTcpClient();
+                    System.Threading.ThreadPool.QueueUserWorkItem(_ => HandleClient(client));
+                }
+                catch
+                {
+                    if (!_running) break;
+                    System.Threading.Thread.Sleep(50);
+                }
+            }
+        }
+
+        private static void HandleClient(TcpClient client)
+        {
+            try
+            {
+                using (client)
+                {
+                    client.ReceiveTimeout = 2000;
+                    client.SendTimeout = 2000;
+                    using (var ns = client.GetStream())
+                    {
+                        byte[] buf = new byte[1024];
+                        try { ns.Read(buf, 0, buf.Length); } catch { }
+                        string body = BuildPacScript();
+                        byte[] bodyBytes = Encoding.UTF8.GetBytes(body);
+                        string hdr =
+                            "HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: application/x-ns-proxy-autoconfig; charset=utf-8\r\n" +
+                            "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
+                            "Connection: close\r\n" +
+                            "Content-Length: " + bodyBytes.Length + "\r\n\r\n";
+                        byte[] hdrBytes = Encoding.ASCII.GetBytes(hdr);
+                        ns.Write(hdrBytes, 0, hdrBytes.Length);
+                        ns.Write(bodyBytes, 0, bodyBytes.Length);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        public static bool IsOurAutoConfig(string url)
+        {
+            return !string.IsNullOrEmpty(url) && url.Contains(PacMarker);
+        }
+
+        public static string GetRegistryAutoConfig()
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings"))
+                {
+                    if (key == null) return "";
+                    return (key.GetValue("AutoConfigURL") as string) ?? "";
+                }
+            }
+            catch { return ""; }
+        }
+
+        public static void SyncState(bool enableAuthPac)
+        {
+            try
+            {
+                bool fullSysProxy = AppCore.TestSystemProxy();
+                if (enableAuthPac && !fullSysProxy)
+                {
+                    if (!EnsureStarted()) return;
+                    string cur = GetRegistryAutoConfig();
+                    if (string.IsNullOrEmpty(cur) || IsOurAutoConfig(cur))
+                    {
+                        string target = string.Format("http://127.0.0.1:{0}{1}?v={2}", Port, PacMarker, DateTime.UtcNow.Ticks % 1000000);
+                        using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings", true))
+                        {
+                            if (key != null) key.SetValue("AutoConfigURL", target, RegistryValueKind.String);
+                        }
+                        AppCore.NotifyWinInet();
+                    }
+                }
+                else
+                {
+                    RemoveOurAutoConfig();
+                    if (!enableAuthPac) StopListenerOnly();
+                }
+            }
+            catch (Exception ex) { AppCore.Log("PacServer.SyncState: " + ex.Message); }
+        }
+
+        public static void RemoveOurAutoConfig()
+        {
+            try
+            {
+                string cur = GetRegistryAutoConfig();
+                if (IsOurAutoConfig(cur))
+                {
+                    using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings", true))
+                    {
+                        if (key != null) key.DeleteValue("AutoConfigURL", false);
+                    }
+                    AppCore.NotifyWinInet();
+                }
+            }
+            catch { }
+        }
+
+        private static void StopListenerOnly()
+        {
+            lock (_lock)
+            {
+                _running = false;
+                try { if (_listener != null) _listener.Stop(); } catch { }
+                _listener = null;
+                Port = 0;
+            }
+        }
+
+        public static void StopAndCleanup()
+        {
+            RemoveOurAutoConfig();
+            StopListenerOnly();
+        }
     }
 
     public class UpdateInfo
@@ -753,7 +947,7 @@ namespace AntigravityProxyApp
 
     public class AppCore
     {
-        public const string AppVersion = "1.4.3";
+        public const string AppVersion = "1.4.4";
         private const string RepoOwner = "dz633187-star";
         private const string RepoName = "antigravity-proxy";
 
@@ -1189,6 +1383,7 @@ namespace AntigravityProxyApp
             if (s.customApps == null) s.customApps = new List<CustomAppItem>();
             if (s.homeButtons == null || s.homeButtons.Count == 0) s.homeButtons = GetDefaultHomeButtons();
             if (!s.showPatchCard.HasValue) s.showPatchCard = true;
+            if (!s.authBrowserProxy.HasValue) s.authBrowserProxy = true;
 
             if (s.activeProxyIndex < 0 || s.activeProxyIndex >= s.proxies.Count)
             {
@@ -1887,7 +2082,17 @@ namespace AntigravityProxyApp
             catch { return false; }
         }
 
-        public static void SetSystemProxy(bool on)
+        public static void NotifyWinInet()
+        {
+            try
+            {
+                InternetSetOption(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
+                InternetSetOption(IntPtr.Zero, INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
+            }
+            catch { }
+        }
+
+        public static void SetSystemProxy(bool on, bool keepAuthPac = false)
         {
             try
             {
@@ -1909,9 +2114,9 @@ namespace AntigravityProxyApp
                 {
                     ClearGlobalProxyEnvVars(true);
                 }
+                PacServer.SyncState(!on && keepAuthPac);
                 // Мгновенно уведомляем WinINet и приложения об изменении настроек прокси
-                InternetSetOption(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
-                InternetSetOption(IntPtr.Zero, INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
+                NotifyWinInet();
             }
             catch (Exception ex) { Log("SetSystemProxy: " + ex.Message); }
         }
@@ -1960,6 +2165,9 @@ namespace AntigravityProxyApp
             snap.XrayHttpUp = TestPort(10809, 250);
             snap.XraySocksUp = TestPort(10808, 250);
             snap.AgdnsUp = TestPort(53, 250);
+            snap.PacRunning = PacServer.IsRunning;
+            snap.PacPort = PacServer.Port;
+            snap.AutoConfigUrl = PacServer.GetRegistryAutoConfig();
             snap.GlobalProxyEnvVars = GetGlobalProxyEnvVars();
 
             try
@@ -2361,6 +2569,8 @@ namespace AntigravityProxyApp
             string sysSrv;
             bool sysOn = IsAnySystemProxyEnabled(out sysSrv);
             sb.AppendLine("Windows System Proxy: " + (sysOn ? ("ENABLED -> " + sysSrv) : "DISABLED"));
+            string pacUrl = PacServer.GetRegistryAutoConfig();
+            sb.AppendLine("Browser Auth PAC: " + (PacServer.IsRunning ? ("RUNNING :" + PacServer.Port) : "STOPPED") + (string.IsNullOrEmpty(pacUrl) ? "" : (" | AutoConfigURL=" + pacUrl)));
             sb.AppendLine("AGDNS 127.0.0.1:53: " + (TestPort(53, 300) ? "LISTENING" : "CLOSED"));
             try
             {
@@ -2962,7 +3172,7 @@ namespace AntigravityProxyApp
         private UiButton btnAdd, btnDel, btnActive, btnTest, btnSave, btnCancel, btnDebug;
         private TextBox tbName, tbH, tbPt, tbU, tbPw;
         private RadioButton rbDark, rbLight;
-        private CheckBox chkAutoUpdate;
+        private CheckBox chkAutoUpdate, chkAuthBrowserProxy;
         private Label lblNote;
         private bool _updatingCb = false;
 
@@ -2982,7 +3192,7 @@ namespace AntigravityProxyApp
             _currentIdx = _localActiveIdx;
 
             Text = "Настройки";
-            ClientSize = new Size(476, 546);
+            ClientSize = new Size(476, 574);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -3113,7 +3323,7 @@ namespace AntigravityProxyApp
             var themeCard = new UiCard
             {
                 Location = new Point(20, 352),
-                Size = new Size(436, 106),
+                Size = new Size(436, 134),
                 FillColor = _p.card,
                 BorderColor = _p.border,
                 Radius = 10
@@ -3122,9 +3332,9 @@ namespace AntigravityProxyApp
 
             themeCard.Controls.Add(new Label
             {
-                Text = "Оформление и обновления",
+                Text = "Оформление, обновления и браузер",
                 Location = new Point(16, 12),
-                Size = new Size(240, 20),
+                Size = new Size(280, 20),
                 ForeColor = _p.ink,
                 BackColor = Color.Transparent,
                 Font = new Font("Segoe UI Semibold", 9.5f)
@@ -3138,7 +3348,7 @@ namespace AntigravityProxyApp
             chkAutoUpdate = new CheckBox
             {
                 Text = "Проверять обновления автоматически при запуске",
-                Location = new Point(18, 70),
+                Location = new Point(18, 68),
                 Size = new Size(400, 22),
                 ForeColor = _p.muted,
                 BackColor = Color.Transparent,
@@ -3146,10 +3356,21 @@ namespace AntigravityProxyApp
             };
             themeCard.Controls.Add(chkAutoUpdate);
 
+            chkAuthBrowserProxy = new CheckBox
+            {
+                Text = "Проксировать вход в Google в браузере (PAC для Auth)",
+                Location = new Point(18, 96),
+                Size = new Size(404, 22),
+                ForeColor = _p.muted,
+                BackColor = Color.Transparent,
+                Checked = (_settings.authBrowserProxy != false)
+            };
+            themeCard.Controls.Add(chkAuthBrowserProxy);
+
             btnSave = new UiButton
             {
                 Text = "Сохранить изменения",
-                Location = new Point(20, 480),
+                Location = new Point(20, 508),
                 Size = new Size(184, 40),
                 Radius = 7,
                 Fill = _p.accent,
@@ -3161,11 +3382,11 @@ namespace AntigravityProxyApp
             };
             Controls.Add(btnSave);
 
-            btnCancel = new UiButton { Text = "Отмена", Location = new Point(214, 480), Size = new Size(104, 40), Radius = 7 };
+            btnCancel = new UiButton { Text = "Отмена", Location = new Point(214, 508), Size = new Size(104, 40), Radius = 7 };
             StyleSec(btnCancel);
             Controls.Add(btnCancel);
 
-            btnDebug = new UiButton { Text = "Отладка", Location = new Point(328, 480), Size = new Size(128, 40), Radius = 7 };
+            btnDebug = new UiButton { Text = "Отладка", Location = new Point(328, 508), Size = new Size(128, 40), Radius = 7 };
             StyleSec(btnDebug);
             Controls.Add(btnDebug);
 
@@ -3304,6 +3525,7 @@ namespace AntigravityProxyApp
                 _settings.activeProxyIndex = _localActiveIdx;
                 _settings.theme = rbDark.Checked ? "dark" : "light";
                 _settings.autoCheckUpdates = chkAutoUpdate.Checked;
+                _settings.authBrowserProxy = chkAuthBrowserProxy.Checked;
                 AppCore.SaveSettings(_settings);
 
                 SettingsChanged = true;
@@ -3435,12 +3657,12 @@ namespace AntigravityProxyApp
 
         // Tab 2: Services Monitor
         private UiCard cardSrvList, cardSrvProcs;
-        private UiStatusDot dotSrvHttp, dotSrvSocks, dotSrvSys, dotSrvDns, dotSrvPatch, dotSrvProcs;
+        private UiStatusDot dotSrvHttp, dotSrvSocks, dotSrvSys, dotSrvPac, dotSrvDns, dotSrvPatch, dotSrvProcs;
         private Label lblSrvHttp, lblSrvHttpVal, lblSrvSocks, lblSrvSocksVal;
-        private Label lblSrvSys, lblSrvSysVal, lblSrvDns, lblSrvDnsVal;
+        private Label lblSrvSys, lblSrvSysVal, lblSrvPac, lblSrvPacVal, lblSrvDns, lblSrvDnsVal;
         private Label lblSrvPatch, lblSrvPatchVal;
         private Label lblSrvProcsTitle, lblSrvProcsVal, lblSrvConflict, lblVersion;
-        private UiButton btnSrvRestartXray, btnSrvToggleSys, btnSrvPatch, btnSrvRefresh, btnCheckUpdate, btnClearEnv;
+        private UiButton btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvRefresh, btnCheckUpdate, btnClearEnv;
         private bool _conflictIsAgDns = false;
 
         private NotifyIcon notifyIcon;
@@ -3482,6 +3704,7 @@ namespace AntigravityProxyApp
                 {
                     if (!AppCore.TestSystemProxy()) AppCore.ClearGlobalProxyEnvVars(true);
                     EnsureActiveProxySynced();
+                    PacServer.SyncState(_settings.authBrowserProxy != false);
                 });
                 UpdateStatusAsync();
                 if (_settings.autoCheckUpdates != false)
@@ -3502,6 +3725,7 @@ namespace AntigravityProxyApp
 
             FormClosing += (s, e) =>
             {
+                PacServer.StopAndCleanup();
                 if (!_isExiting)
                 {
                     notifyIcon.Visible = false;
@@ -3727,23 +3951,25 @@ namespace AntigravityProxyApp
             cardSrvList = new UiCard
             {
                 Location = new Point(18, 4),
-                Size = new Size(504, 272),
+                Size = new Size(504, 282),
                 Radius = 10,
-                DividersY = new[] { 56, 106, 156, 206 }
+                DividersY = new[] { 50, 94, 138, 182, 226 }
             };
             pnlServices.Controls.Add(cardSrvList);
 
             btnSrvRestartXray = new UiButton { Text = "Перезапуск" };
             btnSrvToggleSys = new UiButton { Text = "Включить" };
+            btnSrvTogglePac = new UiButton { Text = "Включить" };
             btnSrvPatch = new UiButton { Text = "Патч" };
 
-            AddServiceRow(cardSrvList, 14, "Локальный Xray (HTTP :10809)", out dotSrvHttp, out lblSrvHttp, out lblSrvHttpVal, btnSrvRestartXray);
-            AddServiceRow(cardSrvList, 64, "Локальный Xray (SOCKS5 :10808)", out dotSrvSocks, out lblSrvSocks, out lblSrvSocksVal);
-            AddServiceRow(cardSrvList, 114, "Системный прокси Windows", out dotSrvSys, out lblSrvSys, out lblSrvSysVal, btnSrvToggleSys);
-            AddServiceRow(cardSrvList, 164, "AGDNS (Локальный DoH :53)", out dotSrvDns, out lblSrvDns, out lblSrvDnsVal);
-            AddServiceRow(cardSrvList, 214, "Патч Antigravity", out dotSrvPatch, out lblSrvPatch, out lblSrvPatchVal, btnSrvPatch);
+            AddServiceRow(cardSrvList, 10, "Локальный Xray (HTTP :10809)", out dotSrvHttp, out lblSrvHttp, out lblSrvHttpVal, btnSrvRestartXray);
+            AddServiceRow(cardSrvList, 54, "Локальный Xray (SOCKS5 :10808)", out dotSrvSocks, out lblSrvSocks, out lblSrvSocksVal);
+            AddServiceRow(cardSrvList, 98, "Системный прокси Windows", out dotSrvSys, out lblSrvSys, out lblSrvSysVal, btnSrvToggleSys);
+            AddServiceRow(cardSrvList, 142, "Браузер для входа (Google PAC)", out dotSrvPac, out lblSrvPac, out lblSrvPacVal, btnSrvTogglePac);
+            AddServiceRow(cardSrvList, 186, "AGDNS (Локальный DoH :53)", out dotSrvDns, out lblSrvDns, out lblSrvDnsVal);
+            AddServiceRow(cardSrvList, 230, "Патч Antigravity", out dotSrvPatch, out lblSrvPatch, out lblSrvPatchVal, btnSrvPatch);
 
-            cardSrvProcs = new UiCard { Location = new Point(18, 286), Size = new Size(504, 100), Radius = 10 };
+            cardSrvProcs = new UiCard { Location = new Point(18, 294), Size = new Size(504, 94), Radius = 10 };
             pnlServices.Controls.Add(cardSrvProcs);
 
             dotSrvProcs = new UiStatusDot { Location = new Point(16, 16), Size = new Size(14, 14) };
@@ -3827,9 +4053,14 @@ namespace AntigravityProxyApp
                         }
                         else
                         {
-                            await Task.Run(() => EnsureActiveProxySynced());
+                            await Task.Run(() =>
+                            {
+                                EnsureActiveProxySynced();
+                                PacServer.SyncState(_settings.authBrowserProxy != false);
+                            });
                             UpdateStatusAsync();
                         }
+                        PacServer.SyncState(_settings.authBrowserProxy != false);
                         UpdatePatch();
                         if (_activeTab == 2) RefreshServicesAsync();
                     }
@@ -4009,13 +4240,22 @@ namespace AntigravityProxyApp
             Action toggleSysProxyAction = () =>
             {
                 bool current = AppCore.TestSystemProxy();
-                AppCore.SetSystemProxy(!current);
+                AppCore.SetSystemProxy(!current, _settings.authBrowserProxy != false);
                 UpdateSysProxyButton();
                 if (_activeTab == 2) RefreshServicesAsync();
             };
 
             btnSysProxy.Click += (s, e) => toggleSysProxyAction();
             btnSrvToggleSys.Click += (s, e) => toggleSysProxyAction();
+
+            btnSrvTogglePac.Click += (s, e) =>
+            {
+                bool next = !(_settings.authBrowserProxy != false);
+                _settings.authBrowserProxy = next;
+                AppCore.SaveSettings(_settings);
+                PacServer.SyncState(next);
+                RefreshServicesAsync();
+            };
 
             // === TAB 1: ANY APP ===
             btnBrowseApp.Click += (s, e) =>
@@ -4527,10 +4767,10 @@ namespace AntigravityProxyApp
                 c.BackColor = _p.card;
             }
 
-            Label[] inkLabels = { lblTitle, lblStatus, lblLaunchTitle, lblRunTitle, lblSavedTitle, lblSrvHttp, lblSrvSocks, lblSrvSys, lblSrvDns, lblSrvPatch, lblSrvProcsTitle };
+            Label[] inkLabels = { lblTitle, lblStatus, lblLaunchTitle, lblRunTitle, lblSavedTitle, lblSrvHttp, lblSrvSocks, lblSrvSys, lblSrvPac, lblSrvDns, lblSrvPatch, lblSrvProcsTitle };
             foreach (var l in inkLabels) { l.ForeColor = _p.ink; l.BackColor = Color.Transparent; }
 
-            Label[] mutedLabels = { lblHeaderStatus, lblDetail, lblNodeMeta, lblPatch, lblApp, lblRunPath, lblRunArgs, lblRunFeedback, lblSrvHttpVal, lblSrvSocksVal, lblSrvSysVal, lblSrvDnsVal, lblSrvPatchVal, lblSrvProcsVal, lblSrvConflict, lblVersion };
+            Label[] mutedLabels = { lblHeaderStatus, lblDetail, lblNodeMeta, lblPatch, lblApp, lblRunPath, lblRunArgs, lblRunFeedback, lblSrvHttpVal, lblSrvSocksVal, lblSrvSysVal, lblSrvPacVal, lblSrvDnsVal, lblSrvPatchVal, lblSrvProcsVal, lblSrvConflict, lblVersion };
             foreach (var l in mutedLabels) { l.ForeColor = _p.muted; l.BackColor = Color.Transparent; }
 
             chkChromiumFlag.ForeColor = _p.muted;
@@ -4548,7 +4788,7 @@ namespace AntigravityProxyApp
             lbSavedApps.SelectedItemBackColor = _p.accent;
             lbSavedApps.SelectedItemForeColor = Color.White;
 
-            UiButton[] secButtons = { btnSettings, btnTheme, btnStatus, btnSpeed, btnCustomizeHome, btnPatch, btnBrowseApp, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnSrvRestartXray, btnSrvToggleSys, btnSrvPatch, btnSrvRefresh, btnCheckUpdate, btnClearEnv };
+            UiButton[] secButtons = { btnSettings, btnTheme, btnStatus, btnSpeed, btnCustomizeHome, btnPatch, btnBrowseApp, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvRefresh, btnCheckUpdate, btnClearEnv };
             foreach (var b in secButtons) StyleSecondaryButton(b);
 
             foreach (var hb in _homeActionButtons)
@@ -4931,6 +5171,36 @@ namespace AntigravityProxyApp
                 btnSrvToggleSys.Text = "Включить";
             }
 
+            // 3b. Browser Auth PAC
+            if (ourSys)
+            {
+                dotSrvPac.DotColor = _p.ok;
+                lblSrvPacVal.Text = "Не требуется (включён полный системный прокси)";
+                lblSrvPacVal.ForeColor = _p.muted;
+                btnSrvTogglePac.Text = (_settings.authBrowserProxy != false) ? "Выключить" : "Включить";
+            }
+            else if (snap.PacRunning && PacServer.IsOurAutoConfig(snap.AutoConfigUrl))
+            {
+                dotSrvPac.DotColor = _p.ok;
+                lblSrvPacVal.Text = string.Format("Активен · :{0} (только Google Auth / Antigravity)", snap.PacPort);
+                lblSrvPacVal.ForeColor = _p.ok;
+                btnSrvTogglePac.Text = "Выключить";
+            }
+            else if (!string.IsNullOrEmpty(snap.AutoConfigUrl) && !PacServer.IsOurAutoConfig(snap.AutoConfigUrl))
+            {
+                dotSrvPac.DotColor = _p.warn;
+                lblSrvPacVal.Text = "Сторонний PAC: " + snap.AutoConfigUrl;
+                lblSrvPacVal.ForeColor = _p.warn;
+                btnSrvTogglePac.Text = "Включить";
+            }
+            else
+            {
+                dotSrvPac.DotColor = _p.muted;
+                lblSrvPacVal.Text = "Выключен (браузер открывает вход напрямую)";
+                lblSrvPacVal.ForeColor = _p.muted;
+                btnSrvTogglePac.Text = "Включить";
+            }
+
             // 4. AGDNS
             if (snap.AgdnsUp)
             {
@@ -5156,6 +5426,7 @@ namespace AntigravityProxyApp
             };
             miExit.Click += (s, e) =>
             {
+                PacServer.StopAndCleanup();
                 _isExiting = true;
                 notifyIcon.Visible = false;
                 notifyIcon.Dispose();

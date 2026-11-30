@@ -1,5 +1,5 @@
 {
-  "version": "1.4.3",
-  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.4.3/AntigravityProxy.exe",
-  "notes": "Убран боковой белый скроллбар на главном экране (динамическая высота окна под кнопки) и устранена 1px светлая полоска вверху выпадающего списка прокси."
+  "version": "1.4.4",
+  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.4.4/AntigravityProxy.exe",
+  "notes": "Умный PAC-прокси для входа в аккаунт через браузер: когда Antigravity открывает браузер по умолчанию для авторизации, домены Google Auth и Antigravity автоматически идут через прокси, а весь остальной трафик (YouTube, игры, сайты) — напрямую."
 }
