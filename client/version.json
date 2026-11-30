@@ -1,5 +1,5 @@
 {
-  "version": "1.5.0",
-  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.5.0/AntigravityProxy.exe",
-  "notes": "Настройки и Отладка открываются прямо внутри основного окна; компактные векторные иконочные кнопки Настроек и смены темы в шапке; живой индикатор статуса прокси (зелёный/жёлтый/красный огонёк) на значке в трее."
+  "version": "1.5.1",
+  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.5.1/AntigravityProxy.exe",
+  "notes": "Исправлен значок в трее (чёткий векторный логотип с цветным огоньком без артефактов); скруглённые поля ввода UiInput с подсветкой фокуса в Настройках и Приложениях; убраны системные белые рамки у полей и ComboBox."
 }

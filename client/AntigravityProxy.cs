@@ -653,13 +653,14 @@ namespace AntigravityProxyApp
                 using (var g = Graphics.FromHwnd(Handle))
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
-                    // Перекрываем системную светлую рамку и кнопку стрелки полностью
+                    // Перекрываем системную светлую рамку и кнопку стрелки со всех сторон
                     int btnW = SystemInformation.VerticalScrollBarWidth + 4;
                     using (var fill = new SolidBrush(ItemBackColor))
                     {
-                        g.FillRectangle(fill, Width - btnW, 1, btnW - 1, Height - 2);
-                        g.FillRectangle(fill, 1, 1, Width - 2, 2);
-                        g.FillRectangle(fill, 1, Height - 3, Width - 2, 2);
+                        g.FillRectangle(fill, Width - btnW, 0, btnW, Height);
+                        g.FillRectangle(fill, 0, 0, Width, 3);
+                        g.FillRectangle(fill, 0, Height - 3, Width, 3);
+                        g.FillRectangle(fill, 0, 0, 3, Height);
                     }
                     // Аккуратный векторный шеврон вниз
                     float cx = Width - btnW / 2f;
@@ -697,6 +698,56 @@ namespace AntigravityProxyApp
             var rect = new Rectangle(e.Bounds.X + 6, e.Bounds.Y, Math.Max(0, e.Bounds.Width - 10), e.Bounds.Height);
             TextRenderer.DrawText(e.Graphics, text, Font, rect, fg,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+        }
+    }
+
+    public class UiInput : UiCard
+    {
+        public TextBox Inner { get; private set; }
+        public Color NormalBorderColor { get; set; }
+        public Color FocusBorderColor { get; set; }
+
+        public UiInput()
+        {
+            Radius = 6;
+            NormalBorderColor = Color.FromArgb(50, 58, 74);
+            FocusBorderColor = Color.FromArgb(13, 148, 136);
+            BorderColor = NormalBorderColor;
+            FillColor = Color.FromArgb(19, 22, 29);
+
+            Inner = new TextBox
+            {
+                BorderStyle = BorderStyle.None,
+                BackColor = FillColor,
+                ForeColor = Color.FromArgb(243, 244, 246),
+                Location = new Point(9, 6),
+                Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top
+            };
+            Controls.Add(Inner);
+
+            Inner.GotFocus += (s, e) => { BorderColor = FocusBorderColor; Invalidate(); };
+            Inner.LostFocus += (s, e) => { BorderColor = NormalBorderColor; Invalidate(); };
+            Click += (s, e) => Inner.Focus();
+            Resize += (s, e) => LayoutInner();
+        }
+
+        private void LayoutInner()
+        {
+            int y = Math.Max(3, (Height - Inner.PreferredHeight) / 2);
+            Inner.Location = new Point(9, y);
+            Inner.Width = Math.Max(20, Width - 18);
+        }
+
+        public void ApplyPalette(Palette p)
+        {
+            FillColor = p.inputBg;
+            BackColor = p.inputBg;
+            NormalBorderColor = p.secondaryBorder;
+            FocusBorderColor = p.accent;
+            BorderColor = Inner.Focused ? FocusBorderColor : NormalBorderColor;
+            Inner.BackColor = p.inputBg;
+            Inner.ForeColor = p.ink;
+            Invalidate();
         }
     }
 
@@ -998,7 +1049,7 @@ namespace AntigravityProxyApp
 
     public class AppCore
     {
-        public const string AppVersion = "1.5.0";
+        public const string AppVersion = "1.5.1";
         private const string RepoOwner = "dz633187-star";
         private const string RepoName = "antigravity-proxy";
 
@@ -3689,6 +3740,15 @@ namespace AntigravityProxyApp
         private UiButton btnTabHome, btnTabApps, btnTabServices;
         private Panel pnlHome, pnlApps, pnlServices, pnlSettings, pnlDebug;
 
+        // Tab 1: Any App Launcher
+        private UiCard cardRunAny, cardSavedApps;
+        private Label lblRunTitle, lblRunPath, lblRunArgs, lblRunFeedback, lblSavedTitle;
+        private UiInput inAppPath, inAppArgs;
+        private TextBox tbAppPath, tbAppArgs;
+        private CheckBox chkChromiumFlag;
+        private UiButton btnBrowseApp, btnRunAny, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved;
+        private UiListBox lbSavedApps;
+
         // Embedded Settings (Tab 3)
         private List<ProxyItem> _setProxies = new List<ProxyItem>();
         private int _setActiveIdx = 0;
@@ -3697,7 +3757,10 @@ namespace AntigravityProxyApp
         private UiCard cardSetProfile, cardSetOpts;
         private UiComboBox cbSetList, cbSetProto;
         private UiButton btnSetAdd, btnSetDel, btnSetActive, btnSetTest, btnSetSave, btnSetCancel, btnSetDebug;
+        private UiInput inSetName, inSetH, inSetPt, inSetU, inSetPw;
         private TextBox tbSetName, tbSetH, tbSetPt, tbSetU, tbSetPw;
+
+        // Tab 1: Any App Launcher — wait, put Embedded Settings fields properly
         private CheckBox chkSetAutoUpdate, chkSetAuthPac;
         private Label lblSetTitle, lblSetNote, lblSetName, lblSetProto, lblSetH, lblSetPt, lblSetU, lblSetPw, lblSetOptsTitle;
 
@@ -3716,14 +3779,6 @@ namespace AntigravityProxyApp
         private UiStatusDot dotPatch;
         private Label lblPatch, lblApp;
         private UiButton btnPatch, btnSysProxy;
-
-        // Tab 1: Any App Launcher
-        private UiCard cardRunAny, cardSavedApps;
-        private Label lblRunTitle, lblRunPath, lblRunArgs, lblRunFeedback, lblSavedTitle;
-        private TextBox tbAppPath, tbAppArgs;
-        private CheckBox chkChromiumFlag;
-        private UiButton btnBrowseApp, btnRunAny, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved;
-        private UiListBox lbSavedApps;
 
         // Tab 2: Services Monitor
         private UiCard cardSrvList, cardSrvProcs;
@@ -3957,16 +4012,20 @@ namespace AntigravityProxyApp
             cardRunAny.Controls.Add(lblRunTitle);
 
             lblRunPath = new Label { Text = "Исполняемый файл (.exe, .cmd, .bat)", Location = new Point(16, 42), Size = new Size(300, 16), Font = new Font("Segoe UI", 8.25f) };
-            tbAppPath = new TextBox { Location = new Point(16, 60), Size = new Size(376, 24), BorderStyle = BorderStyle.FixedSingle, Font = new Font("Consolas", 8.75f) };
-            btnBrowseApp = new UiButton { Text = "Обзор…", Location = new Point(400, 58), Size = new Size(88, 26), Radius = 6 };
+            inAppPath = new UiInput { Location = new Point(16, 60), Size = new Size(376, 28) };
+            inAppPath.Inner.Font = new Font("Consolas", 8.75f);
+            tbAppPath = inAppPath.Inner;
+            btnBrowseApp = new UiButton { Text = "Обзор…", Location = new Point(400, 60), Size = new Size(88, 28), Radius = 6 };
             cardRunAny.Controls.Add(lblRunPath);
-            cardRunAny.Controls.Add(tbAppPath);
+            cardRunAny.Controls.Add(inAppPath);
             cardRunAny.Controls.Add(btnBrowseApp);
 
-            lblRunArgs = new Label { Text = "Аргументы запуска (необязательно)", Location = new Point(16, 92), Size = new Size(300, 16), Font = new Font("Segoe UI", 8.25f) };
-            tbAppArgs = new TextBox { Location = new Point(16, 110), Size = new Size(472, 24), BorderStyle = BorderStyle.FixedSingle, Font = new Font("Consolas", 8.75f) };
+            lblRunArgs = new Label { Text = "Аргументы запуска (необязательно)", Location = new Point(16, 94), Size = new Size(300, 16), Font = new Font("Segoe UI", 8.25f) };
+            inAppArgs = new UiInput { Location = new Point(16, 112), Size = new Size(472, 28) };
+            inAppArgs.Inner.Font = new Font("Consolas", 8.75f);
+            tbAppArgs = inAppArgs.Inner;
             cardRunAny.Controls.Add(lblRunArgs);
-            cardRunAny.Controls.Add(tbAppArgs);
+            cardRunAny.Controls.Add(inAppArgs);
 
             chkChromiumFlag = new CheckBox
             {
@@ -4141,46 +4200,54 @@ namespace AntigravityProxyApp
             pnlSettings.Controls.Add(cardSetProfile);
 
             lblSetName = new Label { Text = "Имя профиля", Location = new Point(16, 12), Size = new Size(200, 16), Font = new Font("Segoe UI", 8.25f) };
-            tbSetName = new TextBox { Location = new Point(16, 30), Size = new Size(340, 24), BorderStyle = BorderStyle.FixedSingle };
+            inSetName = new UiInput { Location = new Point(16, 30), Size = new Size(340, 28) };
+            tbSetName = inSetName.Inner;
             cardSetProfile.Controls.Add(lblSetName);
-            cardSetProfile.Controls.Add(tbSetName);
+            cardSetProfile.Controls.Add(inSetName);
 
             lblSetProto = new Label { Text = "Протокол", Location = new Point(368, 12), Size = new Size(100, 16), Font = new Font("Segoe UI", 8.25f) };
-            cbSetProto = new UiComboBox { Location = new Point(368, 29), Size = new Size(120, 26), Font = new Font("Segoe UI", 9f) };
+            cbSetProto = new UiComboBox { Location = new Point(368, 30), Size = new Size(120, 28), Font = new Font("Segoe UI", 9f) };
             cbSetProto.Items.Add("HTTP");
             cbSetProto.Items.Add("SOCKS5");
             cardSetProfile.Controls.Add(lblSetProto);
             cardSetProfile.Controls.Add(cbSetProto);
 
-            lblSetH = new Label { Text = "Сервер / Хост", Location = new Point(16, 62), Size = new Size(140, 16), Font = new Font("Segoe UI", 8.25f) };
-            tbSetH = new TextBox { Location = new Point(16, 80), Size = new Size(340, 24), BorderStyle = BorderStyle.FixedSingle, Font = new Font("Consolas", 9.5f) };
+            lblSetH = new Label { Text = "Сервер / Хост", Location = new Point(16, 64), Size = new Size(140, 16), Font = new Font("Segoe UI", 8.25f) };
+            inSetH = new UiInput { Location = new Point(16, 82), Size = new Size(340, 28) };
+            inSetH.Inner.Font = new Font("Consolas", 9.5f);
+            tbSetH = inSetH.Inner;
             cardSetProfile.Controls.Add(lblSetH);
-            cardSetProfile.Controls.Add(tbSetH);
+            cardSetProfile.Controls.Add(inSetH);
 
-            lblSetPt = new Label { Text = "Порт", Location = new Point(368, 62), Size = new Size(80, 16), Font = new Font("Segoe UI", 8.25f) };
-            tbSetPt = new TextBox { Location = new Point(368, 80), Size = new Size(120, 24), BorderStyle = BorderStyle.FixedSingle, Font = new Font("Consolas", 9.5f) };
+            lblSetPt = new Label { Text = "Порт", Location = new Point(368, 64), Size = new Size(80, 16), Font = new Font("Segoe UI", 8.25f) };
+            inSetPt = new UiInput { Location = new Point(368, 82), Size = new Size(120, 28) };
+            inSetPt.Inner.Font = new Font("Consolas", 9.5f);
+            tbSetPt = inSetPt.Inner;
             cardSetProfile.Controls.Add(lblSetPt);
-            cardSetProfile.Controls.Add(tbSetPt);
+            cardSetProfile.Controls.Add(inSetPt);
 
-            lblSetU = new Label { Text = "Логин", Location = new Point(16, 112), Size = new Size(140, 16), Font = new Font("Segoe UI", 8.25f) };
-            tbSetU = new TextBox { Location = new Point(16, 130), Size = new Size(228, 24), BorderStyle = BorderStyle.FixedSingle };
+            lblSetU = new Label { Text = "Логин", Location = new Point(16, 116), Size = new Size(140, 16), Font = new Font("Segoe UI", 8.25f) };
+            inSetU = new UiInput { Location = new Point(16, 134), Size = new Size(228, 28) };
+            tbSetU = inSetU.Inner;
             cardSetProfile.Controls.Add(lblSetU);
-            cardSetProfile.Controls.Add(tbSetU);
+            cardSetProfile.Controls.Add(inSetU);
 
-            lblSetPw = new Label { Text = "Пароль", Location = new Point(256, 112), Size = new Size(100, 16), Font = new Font("Segoe UI", 8.25f) };
-            tbSetPw = new TextBox { Location = new Point(256, 130), Size = new Size(232, 24), UseSystemPasswordChar = true, BorderStyle = BorderStyle.FixedSingle };
+            lblSetPw = new Label { Text = "Пароль", Location = new Point(256, 116), Size = new Size(100, 16), Font = new Font("Segoe UI", 8.25f) };
+            inSetPw = new UiInput { Location = new Point(256, 134), Size = new Size(232, 28) };
+            inSetPw.Inner.UseSystemPasswordChar = true;
+            tbSetPw = inSetPw.Inner;
             cardSetProfile.Controls.Add(lblSetPw);
-            cardSetProfile.Controls.Add(tbSetPw);
+            cardSetProfile.Controls.Add(inSetPw);
 
-            btnSetActive = new UiButton { Text = "Сделать активным", Location = new Point(16, 168), Size = new Size(228, 32), Radius = 6 };
-            btnSetTest = new UiButton { Text = "Проверить соединение", Location = new Point(256, 168), Size = new Size(232, 32), Radius = 6 };
+            btnSetActive = new UiButton { Text = "Сделать активным", Location = new Point(16, 172), Size = new Size(228, 32), Radius = 6 };
+            btnSetTest = new UiButton { Text = "Проверить соединение", Location = new Point(256, 172), Size = new Size(232, 32), Radius = 6 };
             cardSetProfile.Controls.Add(btnSetActive);
             cardSetProfile.Controls.Add(btnSetTest);
 
             lblSetNote = new Label
             {
                 Text = "Проверка выполняется напрямую и не затрагивает активный Xray.",
-                Location = new Point(16, 208),
+                Location = new Point(16, 210),
                 Size = new Size(472, 24),
                 Font = new Font("Segoe UI", 8.25f)
             };
@@ -5305,8 +5372,10 @@ namespace AntigravityProxyApp
             chkSetAuthPac.ForeColor = _p.muted;
             chkSetAuthPac.BackColor = Color.Transparent;
 
-            TextBox[] tbs = { tbAppPath, tbAppArgs, tbSetName, tbSetH, tbSetPt, tbSetU, tbSetPw, tbDbgReport };
-            foreach (var tb in tbs) { tb.BackColor = _p.inputBg; tb.ForeColor = _p.ink; }
+            UiInput[] inputs = { inAppPath, inAppArgs, inSetName, inSetH, inSetPt, inSetU, inSetPw };
+            foreach (var inp in inputs) { if (inp != null) inp.ApplyPalette(_p); }
+            tbDbgReport.BackColor = _p.inputBg;
+            tbDbgReport.ForeColor = _p.ink;
 
             lbSavedApps.BackColor = _p.inputBg;
             lbSavedApps.ItemBackColor = _p.inputBg;
@@ -5946,12 +6015,21 @@ namespace AntigravityProxyApp
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     g.Clear(Color.Transparent);
 
-                    if (_baseTrayIcon != null)
+                    // Рисуем чёткий векторный логотип Antigravity Proxy (синий скруглённый квадрат + белая стрелка)
+                    using (var bgPath = UiDraw.RoundRect(new Rectangle(2, 2, 27, 27), 7))
+                    using (var bgBrush = new LinearGradientBrush(new Rectangle(2, 2, 28, 28),
+                        Color.FromArgb(59, 130, 246), Color.FromArgb(29, 78, 216), LinearGradientMode.ForwardDiagonal))
                     {
-                        using (var baseBmp = _baseTrayIcon.ToBitmap())
-                        {
-                            g.DrawImage(baseBmp, new Rectangle(0, 0, 32, 32));
-                        }
+                        g.FillPath(bgBrush, bgPath);
+                    }
+                    using (var arrowPen = new Pen(Color.White, 2.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                    {
+                        g.DrawLine(arrowPen, 9.5f, 21.5f, 21.0f, 10.0f);
+                        g.DrawLines(arrowPen, new[] {
+                            new PointF(13.0f, 10.0f),
+                            new PointF(21.0f, 10.0f),
+                            new PointF(21.0f, 18.0f)
+                        });
                     }
 
                     if (status != TrayStatus.Unknown)
