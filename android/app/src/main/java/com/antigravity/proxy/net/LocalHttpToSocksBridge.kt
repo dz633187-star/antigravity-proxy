@@ -1,6 +1,7 @@
 package com.antigravity.proxy.net
 
 import android.util.Base64
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -13,14 +14,13 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
-import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.URL
 import java.nio.charset.StandardCharsets
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 /**
  * Локальный SOCKS5-мост (127.0.0.1:port) поверх внешнего HTTP-прокси.
@@ -183,11 +183,13 @@ class LocalHttpToSocksBridge(
 
             val statusLine = readHttpResponseHeader(rIn)
             if (statusLine == null || !statusLine.contains(" 200")) {
+                Log.e(TAG, "TCP CONNECT $targetHost:$targetPort failed: $statusLine")
                 sendSocksReply(out, 0x05)
                 remote.close()
                 client.close()
                 return
             }
+            Log.d(TAG, "TCP CONNECT $targetHost:$targetPort -> 200")
 
             sendSocksReply(out, 0x00)
 
@@ -198,7 +200,8 @@ class LocalHttpToSocksBridge(
             pipe(rIn, out)
             try { remote.close() } catch (_: Exception) {}
             try { client.close() } catch (_: Exception) {}
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e(TAG, "handleSocksClient error: ${e.message}", e)
             try { client.close() } catch (_: Exception) {}
         }
     }
@@ -249,10 +252,16 @@ class LocalHttpToSocksBridge(
         val dstPort = ((packet[off + addrLen].toInt() and 0xFF) shl 8) or
             (packet[off + addrLen + 1].toInt() and 0xFF)
 
-        if (dstPort != 53) return
+        if (dstPort != 53) {
+            return
+        }
 
         val dnsQuery = packet.copyOfRange(headerLen, packet.size)
-        val dnsResp = resolveDohOverHttpProxy(dnsQuery) ?: return
+        val dnsResp = resolveDohOverHttpProxy(dnsQuery)
+        if (dnsResp == null) {
+            Log.e(TAG, "DoH resolution failed for query len=${dnsQuery.size}")
+            return
+        }
 
         val out = ByteArray(headerLen + dnsResp.size)
         System.arraycopy(packet, 0, out, 0, headerLen)
@@ -260,41 +269,140 @@ class LocalHttpToSocksBridge(
         val respPkt = DatagramPacket(out, out.size, clientAddr, clientPort)
         try {
             udp.send(respPkt)
-        } catch (_: Exception) {
+            Log.d(TAG, "UDP DNS reply sent len=${dnsResp.size} to $clientAddr:$clientPort")
+        } catch (e: Exception) {
+            Log.e(TAG, "UDP send failed: ${e.message}")
         }
     }
 
     private fun resolveDohOverHttpProxy(dnsQuery: ByteArray): ByteArray? {
-        val endpoints = listOf(
-            "https://1.1.1.1/dns-query",
-            "https://8.8.8.8/dns-query"
-        )
-        val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(upstreamHost, upstreamPort))
-        val authHeader = if (upstreamUser.isNotEmpty()) {
+        val dohHosts = listOf("1.1.1.1", "8.8.8.8")
+        val authLine = if (upstreamUser.isNotEmpty()) {
             val cred = "$upstreamUser:$upstreamPass"
-            "Basic " + Base64.encodeToString(cred.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
-        } else null
+            "Proxy-Authorization: Basic " +
+                Base64.encodeToString(cred.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP) + "\r\n"
+        } else ""
 
-        for (ep in endpoints) {
+        for (dohHost in dohHosts) {
+            var rawSocket: Socket? = null
+            var sslSocket: SSLSocket? = null
             try {
-                val conn = URL(ep).openConnection(proxy) as HttpURLConnection
-                conn.requestMethod = "POST"
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Type", "application/dns-message")
-                conn.setRequestProperty("Accept", "application/dns-message")
-                if (authHeader != null) {
-                    conn.setRequestProperty("Proxy-Authorization", authHeader)
+                rawSocket = Socket()
+                rawSocket.tcpNoDelay = true
+                rawSocket.connect(InetSocketAddress(upstreamHost, upstreamPort), 6000)
+                rawSocket.soTimeout = 6000
+
+                val rOut = rawSocket.getOutputStream()
+                val rIn = rawSocket.getInputStream()
+                val connectReq = "CONNECT $dohHost:443 HTTP/1.1\r\n" +
+                    "Host: $dohHost:443\r\n" +
+                    authLine +
+                    "Proxy-Connection: keep-alive\r\n\r\n"
+                rOut.write(connectReq.toByteArray(StandardCharsets.US_ASCII))
+                rOut.flush()
+
+                val statusLine = readHttpResponseHeader(rIn)
+                if (statusLine == null || !statusLine.contains(" 200")) {
+                    Log.e(TAG, "DoH CONNECT $dohHost:443 failed: $statusLine")
+                    continue
                 }
-                conn.outputStream.use { it.write(dnsQuery) }
-                if (conn.responseCode == 200) {
-                    return conn.inputStream.use { it.readBytes() }
+
+                val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                sslSocket = factory.createSocket(rawSocket, dohHost, 443, true) as SSLSocket
+                sslSocket.soTimeout = 6000
+                sslSocket.startHandshake()
+
+                val sOut = sslSocket.getOutputStream()
+                val sIn = sslSocket.getInputStream()
+                val httpReq = "POST /dns-query HTTP/1.1\r\n" +
+                    "Host: $dohHost\r\n" +
+                    "Content-Type: application/dns-message\r\n" +
+                    "Accept: application/dns-message\r\n" +
+                    "Content-Length: ${dnsQuery.size}\r\n" +
+                    "Connection: close\r\n\r\n"
+                sOut.write(httpReq.toByteArray(StandardCharsets.US_ASCII))
+                sOut.write(dnsQuery)
+                sOut.flush()
+
+                val respBody = readHttpBody(sIn)
+                if (respBody != null && respBody.isNotEmpty()) {
+                    return respBody
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.e(TAG, "DoH via $dohHost error: ${e.message}")
+            } finally {
+                try { sslSocket?.close() } catch (_: Exception) {}
+                try { rawSocket?.close() } catch (_: Exception) {}
             }
         }
         return null
+    }
+
+    private fun readHttpBody(ins: InputStream): ByteArray? {
+        val headerBuf = ByteArrayOutputStream()
+        var state = 0
+        while (headerBuf.size() < 16384) {
+            val b = ins.read()
+            if (b == -1) return null
+            headerBuf.write(b)
+            state = when {
+                (state == 0 || state == 2) && b == '\r'.code -> state + 1
+                state == 1 && b == '\n'.code -> 2
+                state == 3 && b == '\n'.code -> 4
+                else -> 0
+            }
+            if (state == 4) break
+        }
+        val headers = String(headerBuf.toByteArray(), StandardCharsets.US_ASCII)
+        val firstLine = headers.lineSequence().firstOrNull() ?: return null
+        if (!firstLine.contains(" 200")) {
+            Log.e(TAG, "DoH HTTP status: $firstLine")
+            return null
+        }
+
+        var contentLength = -1
+        var isChunked = false
+        for (line in headers.lineSequence()) {
+            val lower = line.lowercase()
+            if (lower.startsWith("content-length:")) {
+                contentLength = lower.substringAfter(":").trim().toIntOrNull() ?: -1
+            } else if (lower.startsWith("transfer-encoding:") && lower.contains("chunked")) {
+                isChunked = true
+            }
+        }
+
+        if (contentLength > 0) {
+            val body = ByteArray(contentLength)
+            var off = 0
+            while (off < contentLength) {
+                val n = ins.read(body, off, contentLength - off)
+                if (n <= 0) break
+                off += n
+            }
+            return if (off == contentLength) body else body.copyOf(off)
+        }
+
+        val all = ins.readBytes()
+        if (!isChunked) return all
+
+        // Декодируем chunked
+        val out = ByteArrayOutputStream()
+        var idx = 0
+        while (idx < all.size) {
+            var lineEnd = idx
+            while (lineEnd + 1 < all.size && !(all[lineEnd] == '\r'.code.toByte() && all[lineEnd + 1] == '\n'.code.toByte())) {
+                lineEnd++
+            }
+            if (lineEnd + 1 >= all.size) break
+            val sizeStr = String(all, idx, lineEnd - idx, StandardCharsets.US_ASCII).trim().substringBefore(";")
+            val chunkSize = sizeStr.toIntOrNull(16) ?: break
+            idx = lineEnd + 2
+            if (chunkSize == 0) break
+            val copyLen = minOf(chunkSize, all.size - idx)
+            out.write(all, idx, copyLen)
+            idx += copyLen + 2
+        }
+        return out.toByteArray()
     }
 
     private fun readHttpResponseHeader(ins: InputStream): String? {
@@ -332,5 +440,9 @@ class LocalHttpToSocksBridge(
             }
         } catch (_: Exception) {
         }
+    }
+
+    companion object {
+        private const val TAG = "LocalHttpToSocks"
     }
 }
