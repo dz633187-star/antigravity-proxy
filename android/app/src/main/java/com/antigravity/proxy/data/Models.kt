@@ -28,7 +28,8 @@ data class AppSettings(
     val darkTheme: Boolean = true,
     val activeProfileId: String? = null,
     val profiles: List<ProxyProfile> = emptyList(),
-    val selectedPackages: Set<String> = emptySet()
+    val selectedPackages: Set<String> = emptySet(),
+    val routeAllApps: Boolean = false
 )
 
 data class InstalledApp(

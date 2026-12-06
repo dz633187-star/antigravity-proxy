@@ -33,6 +33,7 @@ class SettingsStore(private val context: Context) {
             val obj = JSONObject(raw)
             val darkTheme = obj.optBoolean("darkTheme", true)
             val activeId = obj.optString("activeProfileId", "").ifBlank { null }
+            val routeAllApps = obj.optBoolean("routeAllApps", false)
 
             val profiles = mutableListOf<ProxyProfile>()
             val arr = obj.optJSONArray("profiles")
@@ -69,7 +70,8 @@ class SettingsStore(private val context: Context) {
                 darkTheme = darkTheme,
                 activeProfileId = activeId ?: profiles.first().id,
                 profiles = profiles,
-                selectedPackages = pkgs
+                selectedPackages = pkgs,
+                routeAllApps = routeAllApps
             )
         } catch (_: Exception) {
             val p = ProxyProfile(name = "Основной прокси")
@@ -81,6 +83,7 @@ class SettingsStore(private val context: Context) {
         val obj = JSONObject()
         obj.put("darkTheme", settings.darkTheme)
         obj.put("activeProfileId", settings.activeProfileId ?: "")
+        obj.put("routeAllApps", settings.routeAllApps)
 
         val arr = JSONArray()
         for (p in settings.profiles) {

@@ -289,6 +289,14 @@ fun AntigravityMobileApp() {
                                     context.startActivity(launch)
                                 }
                             },
+                            onToggleRouteAll = { routeAll ->
+                                if (settings.routeAllApps != routeAll) {
+                                    updateSettings(settings.copy(routeAllApps = routeAll))
+                                    if (vpnState.status == VpnStatus.CONNECTED) {
+                                        ProxyVpnService.start(context)
+                                    }
+                                }
+                            },
                             onGoToApps = { selectedTab = 1 }
                         )
 
@@ -383,6 +391,7 @@ private fun HomeTab(
     onSelectProfile: (ProxyProfile) -> Unit,
     onTestSpeed: () -> Unit,
     onOpenApp: (String) -> Unit,
+    onToggleRouteAll: (Boolean) -> Unit,
     onGoToApps: () -> Unit
 ) {
     val p = LocalGlassPalette.current
@@ -428,7 +437,7 @@ private fun HomeTab(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Приложений в туннеле: ${vpnState.appCount}",
+                        text = if (vpnState.allApps) "Весь трафик устройства" else "Приложений в туннеле: ${vpnState.appCount}",
                         color = p.muted,
                         fontSize = 12.5.sp
                     )
@@ -534,7 +543,7 @@ private fun HomeTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Приложения через прокси (${settings.selectedPackages.size})",
+                        text = if (settings.routeAllApps) "Режим: весь телефон" else "Приложения через прокси (${settings.selectedPackages.size})",
                         color = p.ink,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.SemiBold
@@ -550,7 +559,31 @@ private fun HomeTab(
 
                 Spacer(Modifier.height(10.dp))
 
-                if (selectedInstalled.isEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LiquidGlassPill(
+                        text = "Выбранные (${settings.selectedPackages.size})",
+                        active = !settings.routeAllApps,
+                        onClick = { onToggleRouteAll(false) }
+                    )
+                    LiquidGlassPill(
+                        text = "VPN на всё",
+                        active = settings.routeAllApps,
+                        onClick = { onToggleRouteAll(true) }
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                if (settings.routeAllApps) {
+                    Text(
+                        text = "Весь трафик всех приложений на устройстве направляется через прокси.",
+                        color = p.muted,
+                        fontSize = 12.5.sp
+                    )
+                } else if (selectedInstalled.isEmpty()) {
                     Text(
                         text = "Нажмите «Выбрать» и отметьте Gemini, Chrome или другие приложения.",
                         color = p.muted,

@@ -39,6 +39,7 @@ data class VpnState(
     val status: VpnStatus = VpnStatus.DISCONNECTED,
     val profileName: String = "",
     val appCount: Int = 0,
+    val allApps: Boolean = false,
     val rxBytes: Long = 0L,
     val txBytes: Long = 0L,
     val error: String = ""
@@ -116,8 +117,9 @@ class ProxyVpnService : VpnService() {
             return
         }
 
+        val routeAll = settings.routeAllApps
         val apps = settings.selectedPackages.filter { it != packageName }
-        if (apps.isEmpty()) {
+        if (!routeAll && apps.isEmpty()) {
             _state.value = VpnState(
                 status = VpnStatus.ERROR,
                 error = "Выберите хотя бы одно приложение (например, Gemini)"
@@ -129,7 +131,8 @@ class ProxyVpnService : VpnService() {
         _state.value = VpnState(
             status = VpnStatus.CONNECTING,
             profileName = profile.name,
-            appCount = apps.size
+            appCount = if (routeAll) 0 else apps.size,
+            allApps = routeAll
         )
 
         try {
@@ -166,22 +169,26 @@ class ProxyVpnService : VpnService() {
                 .addDnsServer("1.1.1.1")
 
             var addedCount = 0
-            for (pkg in apps) {
-                try {
-                    builder.addAllowedApplication(pkg)
-                    addedCount++
-                } catch (_: Exception) {
+            if (routeAll) {
+                builder.addDisallowedApplication(packageName)
+            } else {
+                for (pkg in apps) {
+                    try {
+                        builder.addAllowedApplication(pkg)
+                        addedCount++
+                    } catch (_: Exception) {
+                    }
                 }
-            }
 
-            if (addedCount == 0) {
-                _state.value = VpnState(
-                    status = VpnStatus.ERROR,
-                    error = "Ни одно из выбранных приложений не установлено"
-                )
-                stopTunnel(resetState = false)
-                stopSelf()
-                return
+                if (addedCount == 0) {
+                    _state.value = VpnState(
+                        status = VpnStatus.ERROR,
+                        error = "Ни одно из выбранных приложений не установлено"
+                    )
+                    stopTunnel(resetState = false)
+                    stopSelf()
+                    return
+                }
             }
 
             val pfd = builder.establish()
@@ -208,11 +215,14 @@ class ProxyVpnService : VpnService() {
                 return
             }
 
-            updateNotification("${profile.name} · приложений: $addedCount")
+            updateNotification(
+                if (routeAll) "${profile.name} · весь трафик" else "${profile.name} · приложений: $addedCount"
+            )
             _state.value = VpnState(
                 status = VpnStatus.CONNECTED,
                 profileName = profile.name,
-                appCount = addedCount
+                appCount = addedCount,
+                allApps = routeAll
             )
             ProxyTileService.requestTileUpdate(this)
 
