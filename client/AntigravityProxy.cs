@@ -8,8 +8,10 @@ using System.Drawing.Text;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -871,6 +873,7 @@ namespace AntigravityProxyApp
         public bool PacRunning { get; set; }
         public int PacPort { get; set; }
         public string AutoConfigUrl { get; set; }
+        public bool TunActive { get; set; }
         public List<string> GlobalProxyEnvVars { get; set; }
     }
 
@@ -1093,6 +1096,59 @@ namespace AntigravityProxyApp
         public static string BrowserProfile = Path.Combine(AppRoot, "BrowserProfile");
         public static string LogFile = Path.Combine(Path.GetTempPath(), "antigravity-proxy.log");
         public static string LastXrayError = "";
+        public static volatile bool TunEnabled = false;
+
+        public static bool IsRunAsAdmin()
+        {
+            try
+            {
+                using (var id = WindowsIdentity.GetCurrent())
+                {
+                    var principal = new WindowsPrincipal(id);
+                    return principal.IsInRole(WindowsBuiltInRole.Administrator);
+                }
+            }
+            catch { return false; }
+        }
+
+        public static bool TestTunActive()
+        {
+            try
+            {
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus == OperationalStatus.Up &&
+                        string.Equals(ni.Name, "AntigravityTUN", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static void DisableTunOnExit(ProxyItem activeProxy)
+        {
+            try
+            {
+                if (!TunEnabled && !TestTunActive()) return;
+                TunEnabled = false;
+                if (activeProxy != null && !string.IsNullOrEmpty(activeProxy.host))
+                {
+                    WriteXrayConfig(activeProxy.host, activeProxy.port, activeProxy.user, activeProxy.pass, activeProxy.NormalizedProtocol());
+                    RestartXray();
+                }
+                else
+                {
+                    foreach (var p in Process.GetProcessesByName("xray"))
+                    {
+                        try { p.Kill(); p.WaitForExit(1500); } catch { }
+                    }
+                }
+            }
+            catch { }
+        }
 
         public static string FindXrayExe()
         {
@@ -1770,24 +1826,51 @@ namespace AntigravityProxyApp
                 }
             };
 
-            var inbounds = new List<object>
+            var inbounds = new List<object>();
+
+            if (TunEnabled)
             {
-                new Dictionary<string, object>
+                inbounds.Add(new Dictionary<string, object>
                 {
-                    { "tag", "socks" },
-                    { "listen", "127.0.0.1" },
-                    { "port", 10808 },
-                    { "protocol", "socks" },
-                    { "settings", new Dictionary<string, object> { { "udp", true } } }
-                },
-                new Dictionary<string, object>
-                {
-                    { "tag", "http" },
-                    { "listen", "127.0.0.1" },
-                    { "port", 10809 },
-                    { "protocol", "http" }
-                }
-            };
+                    { "tag", "tun-in" },
+                    { "protocol", "tun" },
+                    { "settings", new Dictionary<string, object>
+                        {
+                            { "name", "AntigravityTUN" },
+                            { "desc", "Antigravity Proxy Tunnel" },
+                            { "mtu", 1500 },
+                            { "gateway", new object[] { "172.19.0.1/30" } },
+                            { "dns", new object[] { "1.1.1.1", "8.8.8.8" } },
+                            { "autoSystemRoutingTable", new object[] { "0.0.0.0/0" } },
+                            { "autoOutboundsInterface", "auto" }
+                        }
+                    },
+                    { "sniffing", new Dictionary<string, object>
+                        {
+                            { "enabled", true },
+                            { "destOverride", new object[] { "http", "tls", "quic" } }
+                        }
+                    }
+                });
+                outbounds.Add(new Dictionary<string, object> { { "tag", "block" }, { "protocol", "blackhole" } });
+                outbounds.Add(new Dictionary<string, object> { { "tag", "dns-out" }, { "protocol", "dns" } });
+            }
+
+            inbounds.Add(new Dictionary<string, object>
+            {
+                { "tag", "socks" },
+                { "listen", "127.0.0.1" },
+                { "port", 10808 },
+                { "protocol", "socks" },
+                { "settings", new Dictionary<string, object> { { "udp", true } } }
+            });
+            inbounds.Add(new Dictionary<string, object>
+            {
+                { "tag", "http" },
+                { "listen", "127.0.0.1" },
+                { "port", 10809 },
+                { "protocol", "http" }
+            });
 
             var root = new Dictionary<string, object>
             {
@@ -1795,6 +1878,77 @@ namespace AntigravityProxyApp
                 { "inbounds", inbounds },
                 { "outbounds", outbounds }
             };
+
+            if (TunEnabled)
+            {
+                root["dns"] = new Dictionary<string, object>
+                {
+                    { "servers", new object[] { "tcp://1.1.1.1", "tcp://8.8.8.8" } }
+                };
+
+                var directIps = new List<string>
+                {
+                    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                    "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32"
+                };
+                try
+                {
+                    IPAddress parsed;
+                    if (IPAddress.TryParse(host, out parsed) && parsed.AddressFamily == AddressFamily.InterNetwork)
+                    {
+                        directIps.Add(parsed.ToString());
+                    }
+                    else if (!string.IsNullOrEmpty(host))
+                    {
+                        foreach (var a in Dns.GetHostAddresses(host))
+                        {
+                            if (a.AddressFamily == AddressFamily.InterNetwork)
+                                directIps.Add(a.ToString());
+                        }
+                    }
+                }
+                catch { }
+
+                var rules = new List<object>
+                {
+                    new Dictionary<string, object>
+                    {
+                        { "type", "field" },
+                        { "inboundTag", new object[] { "tun-in" } },
+                        { "port", "53" },
+                        { "outboundTag", "dns-out" }
+                    }
+                };
+                if (proto == "http")
+                {
+                    rules.Add(new Dictionary<string, object>
+                    {
+                        { "type", "field" },
+                        { "inboundTag", new object[] { "tun-in" } },
+                        { "network", "udp" },
+                        { "port", "443" },
+                        { "outboundTag", "block" }
+                    });
+                }
+                rules.Add(new Dictionary<string, object>
+                {
+                    { "type", "field" },
+                    { "ip", directIps.ToArray() },
+                    { "outboundTag", "direct" }
+                });
+                rules.Add(new Dictionary<string, object>
+                {
+                    { "type", "field" },
+                    { "inboundTag", new object[] { "tun-in", "socks", "http" } },
+                    { "outboundTag", "proxy" }
+                });
+
+                root["routing"] = new Dictionary<string, object>
+                {
+                    { "domainStrategy", "AsIs" },
+                    { "rules", rules }
+                };
+            }
 
             var ser = new JavaScriptSerializer();
             string json = ser.Serialize(root);
@@ -1871,6 +2025,16 @@ namespace AntigravityProxyApp
                     return false;
                 }
 
+                if (TunEnabled)
+                {
+                    string wintunPath = Path.Combine(Path.GetDirectoryName(exe), "wintun.dll");
+                    if (!File.Exists(wintunPath))
+                    {
+                        LastXrayError = "Не найден wintun.dll рядом с xray.exe";
+                        return false;
+                    }
+                }
+
                 var psi = new ProcessStartInfo
                 {
                     FileName = exe,
@@ -1886,7 +2050,27 @@ namespace AntigravityProxyApp
                 for (int i = 0; i < 20; i++)
                 {
                     System.Threading.Thread.Sleep(250);
-                    if (TestPort(10809)) return true;
+                    if (TestPort(10809))
+                    {
+                        if (TunEnabled)
+                        {
+                            for (int t = 0; t < 10; t++)
+                            {
+                                if (TestTunActive()) return true;
+                                if (proc != null && proc.HasExited) break;
+                                System.Threading.Thread.Sleep(250);
+                            }
+                            if (proc != null && proc.HasExited)
+                            {
+                                string errText = "";
+                                try { errText = proc.StandardError.ReadToEnd().Trim(); } catch { }
+                                if (errText.Length > 180) errText = errText.Substring(0, 180);
+                                LastXrayError = string.IsNullOrEmpty(errText) ? "Не удалось поднять TUN (нужны права администратора)" : errText;
+                                return false;
+                            }
+                        }
+                        return true;
+                    }
                     if (proc != null && proc.HasExited)
                     {
                         string errText = "";
@@ -2296,6 +2480,7 @@ namespace AntigravityProxyApp
             snap.PacRunning = PacServer.IsRunning;
             snap.PacPort = PacServer.Port;
             snap.AutoConfigUrl = PacServer.GetRegistryAutoConfig();
+            snap.TunActive = TestTunActive();
             snap.GlobalProxyEnvVars = GetGlobalProxyEnvVars();
 
             try
@@ -3804,16 +3989,16 @@ namespace AntigravityProxyApp
         private List<UiButton> _homeActionButtons = new List<UiButton>();
         private UiStatusDot dotPatch;
         private Label lblPatch, lblApp;
-        private UiButton btnPatch, btnSysProxy;
+        private UiButton btnPatch, btnSysProxy, btnVpnMode;
 
         // Tab 2: Services Monitor
         private UiCard cardSrvList, cardSrvProcs;
-        private UiStatusDot dotSrvHttp, dotSrvSocks, dotSrvSys, dotSrvPac, dotSrvDns, dotSrvPatch, dotSrvProcs;
+        private UiStatusDot dotSrvHttp, dotSrvSocks, dotSrvSys, dotSrvPac, dotSrvDns, dotSrvPatch, dotSrvTun, dotSrvProcs;
         private Label lblSrvHttp, lblSrvHttpVal, lblSrvSocks, lblSrvSocksVal;
         private Label lblSrvSys, lblSrvSysVal, lblSrvPac, lblSrvPacVal, lblSrvDns, lblSrvDnsVal;
-        private Label lblSrvPatch, lblSrvPatchVal;
+        private Label lblSrvPatch, lblSrvPatchVal, lblSrvTun, lblSrvTunVal;
         private Label lblSrvProcsTitle, lblSrvProcsVal, lblSrvConflict, lblVersion;
-        private UiButton btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvRefresh, btnCheckUpdate, btnClearEnv;
+        private UiButton btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvToggleTun, btnSrvRefresh, btnCheckUpdate, btnClearEnv;
         private bool _conflictIsAgDns = false;
 
         private NotifyIcon notifyIcon;
@@ -3823,8 +4008,9 @@ namespace AntigravityProxyApp
         private TrayStatus _lastTrayStatus = TrayStatus.Unknown;
         private System.Windows.Forms.Timer _trayTimer;
 
-        public MainForm()
+        public MainForm(bool enableTunOnStart = false)
         {
+            if (enableTunOnStart) AppCore.TunEnabled = true;
             Text = "Antigravity Proxy";
             ClientSize = new Size(540, 588);
             StartPosition = FormStartPosition.CenterScreen;
@@ -3867,6 +4053,7 @@ namespace AntigravityProxyApp
                     EnsureActiveProxySynced();
                     PacServer.SyncState(_settings.authBrowserProxy != false);
                 });
+                UpdateVpnModeButton();
                 UpdateStatusAsync();
                 if (_settings.autoCheckUpdates != false)
                 {
@@ -3886,6 +4073,7 @@ namespace AntigravityProxyApp
 
             FormClosing += (s, e) =>
             {
+                AppCore.DisableTunOnExit(GetActiveProxy());
                 PacServer.StopAndCleanup();
                 if (!_isExiting)
                 {
@@ -4013,12 +4201,14 @@ namespace AntigravityProxyApp
             lblPatch = new Label { Text = "Патч: проверка…", Location = new Point(36, 14), Size = new Size(340, 20), Font = new Font("Segoe UI Semibold", 9.25f) };
             btnPatch = new UiButton { Text = "Патч", Location = new Point(398, 12), Size = new Size(90, 28), Radius = 6, IconKind = UiIconKind.Shield };
             lblApp = new Label { Text = "", Location = new Point(18, 39), Size = new Size(468, 18), Font = new Font("Consolas", 8f) };
-            btnSysProxy = new UiButton { Text = "Системный прокси: выкл", Location = new Point(16, 68), Size = new Size(260, 34), Radius = 7 };
+            btnSysProxy = new UiButton { Text = "Системный прокси: выкл", Location = new Point(16, 68), Size = new Size(242, 34), Radius = 7 };
+            btnVpnMode = new UiButton { Text = "VPN на всё: выкл", Location = new Point(266, 68), Size = new Size(222, 34), Radius = 7 };
             cardSys.Controls.Add(dotPatch);
             cardSys.Controls.Add(lblPatch);
             cardSys.Controls.Add(btnPatch);
             cardSys.Controls.Add(lblApp);
             cardSys.Controls.Add(btnSysProxy);
+            cardSys.Controls.Add(btnVpnMode);
 
             RebuildHomeLaunchers();
         }
@@ -4127,9 +4317,9 @@ namespace AntigravityProxyApp
             cardSrvList = new UiCard
             {
                 Location = new Point(18, 4),
-                Size = new Size(504, 282),
+                Size = new Size(504, 318),
                 Radius = 10,
-                DividersY = new[] { 50, 94, 138, 182, 226 }
+                DividersY = new[] { 50, 94, 138, 182, 226, 270 }
             };
             pnlServices.Controls.Add(cardSrvList);
 
@@ -4137,6 +4327,7 @@ namespace AntigravityProxyApp
             btnSrvToggleSys = new UiButton { Text = "Включить" };
             btnSrvTogglePac = new UiButton { Text = "Включить" };
             btnSrvPatch = new UiButton { Text = "Патч" };
+            btnSrvToggleTun = new UiButton { Text = "Включить" };
 
             AddServiceRow(cardSrvList, 10, "Локальный Xray (HTTP :10809)", out dotSrvHttp, out lblSrvHttp, out lblSrvHttpVal, btnSrvRestartXray);
             AddServiceRow(cardSrvList, 54, "Локальный Xray (SOCKS5 :10808)", out dotSrvSocks, out lblSrvSocks, out lblSrvSocksVal);
@@ -4144,8 +4335,9 @@ namespace AntigravityProxyApp
             AddServiceRow(cardSrvList, 142, "Браузер для входа (Google PAC)", out dotSrvPac, out lblSrvPac, out lblSrvPacVal, btnSrvTogglePac);
             AddServiceRow(cardSrvList, 186, "AGDNS (Локальный DoH :53)", out dotSrvDns, out lblSrvDns, out lblSrvDnsVal);
             AddServiceRow(cardSrvList, 230, "Патч Antigravity", out dotSrvPatch, out lblSrvPatch, out lblSrvPatchVal, btnSrvPatch);
+            AddServiceRow(cardSrvList, 274, "VPN на всё (TUN)", out dotSrvTun, out lblSrvTun, out lblSrvTunVal, btnSrvToggleTun);
 
-            cardSrvProcs = new UiCard { Location = new Point(18, 294), Size = new Size(504, 94), Radius = 10 };
+            cardSrvProcs = new UiCard { Location = new Point(18, 330), Size = new Size(504, 90), Radius = 10 };
             pnlServices.Controls.Add(cardSrvProcs);
 
             dotSrvProcs = new UiStatusDot { Location = new Point(16, 16), Size = new Size(14, 14) };
@@ -4184,12 +4376,12 @@ namespace AntigravityProxyApp
             cardSrvProcs.Controls.Add(lblSrvConflict);
             cardSrvProcs.Controls.Add(btnClearEnv);
 
-            btnSrvRefresh = new UiButton { Text = "Обновить статусы", Location = new Point(18, 398), Size = new Size(164, 34), Radius = 7 };
-            btnCheckUpdate = new UiButton { Text = "Проверить обновления", Location = new Point(190, 398), Size = new Size(184, 34), Radius = 7 };
+            btnSrvRefresh = new UiButton { Text = "Обновить статусы", Location = new Point(18, 430), Size = new Size(164, 34), Radius = 7 };
+            btnCheckUpdate = new UiButton { Text = "Проверить обновления", Location = new Point(190, 430), Size = new Size(184, 34), Radius = 7 };
             lblVersion = new Label
             {
                 Text = "v" + AppCore.AppVersion,
-                Location = new Point(386, 405),
+                Location = new Point(386, 437),
                 Size = new Size(136, 20),
                 Font = new Font("Consolas", 8.5f),
                 TextAlign = ContentAlignment.MiddleRight
@@ -4750,6 +4942,95 @@ namespace AntigravityProxyApp
 
             btnSysProxy.Click += (s, e) => toggleSysProxyAction();
             btnSrvToggleSys.Click += (s, e) => toggleSysProxyAction();
+
+            Func<Task> toggleVpnModeAction = async () =>
+            {
+                var act = GetActiveProxy();
+                if (act == null || string.IsNullOrEmpty(act.host))
+                {
+                    MessageBox.Show("Сначала укажите адрес прокси в «Настройках».", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                if (!AppCore.TunEnabled)
+                {
+                    if (!AppCore.IsRunAsAdmin())
+                    {
+                        try
+                        {
+                            var psi = new ProcessStartInfo
+                            {
+                                FileName = Application.ExecutablePath,
+                                Arguments = "--enable-tun",
+                                UseShellExecute = true,
+                                Verb = "runas"
+                            };
+                            Process.Start(psi);
+                            PacServer.StopAndCleanup();
+                            if (_trayTimer != null) _trayTimer.Stop();
+                            _isExiting = true;
+                            notifyIcon.Visible = false;
+                            notifyIcon.Dispose();
+                            Application.Exit();
+                        }
+                        catch (Exception ex)
+                        {
+                            AppCore.Log("Elevate for TUN: " + ex.Message);
+                        }
+                        return;
+                    }
+
+                    btnVpnMode.Enabled = false;
+                    btnSrvToggleTun.Enabled = false;
+                    btnVpnMode.Text = "Запуск VPN…";
+                    btnSrvToggleTun.Text = "Запуск…";
+
+                    AppCore.TunEnabled = true;
+                    bool ok = await Task.Run(() =>
+                    {
+                        AppCore.WriteXrayConfig(act.host, act.port, act.user, act.pass, act.NormalizedProtocol());
+                        return AppCore.RestartXray();
+                    });
+
+                    if (!ok)
+                    {
+                        AppCore.TunEnabled = false;
+                        await Task.Run(() =>
+                        {
+                            AppCore.WriteXrayConfig(act.host, act.port, act.user, act.pass, act.NormalizedProtocol());
+                            AppCore.RestartXray();
+                        });
+                        MessageBox.Show("Не удалось включить VPN-режим (TUN):\n" + AppCore.LastXrayError,
+                            "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                    btnVpnMode.Enabled = true;
+                    btnSrvToggleTun.Enabled = true;
+                }
+                else
+                {
+                    btnVpnMode.Enabled = false;
+                    btnSrvToggleTun.Enabled = false;
+                    btnVpnMode.Text = "Отключение…";
+                    btnSrvToggleTun.Text = "Стоп…";
+
+                    AppCore.TunEnabled = false;
+                    await Task.Run(() =>
+                    {
+                        AppCore.WriteXrayConfig(act.host, act.port, act.user, act.pass, act.NormalizedProtocol());
+                        AppCore.RestartXray();
+                    });
+
+                    btnVpnMode.Enabled = true;
+                    btnSrvToggleTun.Enabled = true;
+                }
+
+                UpdateVpnModeButton();
+                UpdateStatusAsync();
+                if (_activeTab == 2) RefreshServicesAsync();
+            };
+
+            btnVpnMode.Click += async (s, e) => await toggleVpnModeAction();
+            btnSrvToggleTun.Click += async (s, e) => await toggleVpnModeAction();
 
             btnSrvTogglePac.Click += (s, e) =>
             {
@@ -5410,7 +5691,7 @@ namespace AntigravityProxyApp
             lbSavedApps.SelectedItemBackColor = _p.accent;
             lbSavedApps.SelectedItemForeColor = Color.White;
 
-            UiButton[] secButtons = { btnSettings, btnTheme, btnStatus, btnSpeed, btnCustomizeHome, btnPatch, btnBrowseApp, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvRefresh, btnCheckUpdate, btnClearEnv, btnSetAdd, btnSetDel, btnSetTest, btnSetCancel, btnSetDebug, btnDbgBack, btnDbgRefresh, btnDbgOpenLog };
+            UiButton[] secButtons = { btnSettings, btnTheme, btnStatus, btnSpeed, btnCustomizeHome, btnPatch, btnBrowseApp, btnSaveApp, btnRunSaved, btnPinToHome, btnDelSaved, btnSrvRestartXray, btnSrvToggleSys, btnSrvTogglePac, btnSrvPatch, btnSrvToggleTun, btnSrvRefresh, btnCheckUpdate, btnClearEnv, btnSetAdd, btnSetDel, btnSetTest, btnSetCancel, btnSetDebug, btnDbgBack, btnDbgRefresh, btnDbgOpenLog };
             foreach (var b in secButtons) StyleSecondaryButton(b);
 
             foreach (var hb in _homeActionButtons)
@@ -5446,6 +5727,7 @@ namespace AntigravityProxyApp
 
             StyleTabs();
             UpdateSysProxyButton();
+            UpdateVpnModeButton();
             Invalidate(true);
         }
 
@@ -5465,6 +5747,23 @@ namespace AntigravityProxyApp
                 btnSysProxy.DotColor = _p.muted;
             }
             btnSysProxy.Invalidate();
+        }
+
+        private void UpdateVpnModeButton()
+        {
+            bool on = AppCore.TunEnabled && AppCore.TestTunActive();
+            btnVpnMode.Text = on ? "VPN на всё: включён" : "VPN на всё: выключен";
+            if (on)
+            {
+                StylePrimaryButton(btnVpnMode);
+                btnVpnMode.DotColor = Color.White;
+            }
+            else
+            {
+                StyleSecondaryButton(btnVpnMode);
+                btnVpnMode.DotColor = _p.muted;
+            }
+            btnVpnMode.Invalidate();
         }
 
         private ProxyItem GetActiveProxy()
@@ -5518,7 +5817,7 @@ namespace AntigravityProxyApp
                     && (cur.user ?? "") == (active.user ?? "")
                     && (cur.pass ?? "") == (active.pass ?? ""));
 
-                if (!portOk || !match)
+                if (!portOk || !match || (AppCore.TunEnabled && !AppCore.TestTunActive()))
                 {
                     AppCore.WriteXrayConfig(active.host, active.port, active.user, active.pass, active.NormalizedProtocol());
                     AppCore.RestartXray();
@@ -5869,6 +6168,22 @@ namespace AntigravityProxyApp
                 lblSrvPatchVal.ForeColor = _p.muted;
             }
 
+            // 5b. TUN VPN
+            if (snap.TunActive)
+            {
+                dotSrvTun.DotColor = _p.ok;
+                lblSrvTunVal.Text = "Активен · AntigravityTUN (весь трафик ПК)";
+                lblSrvTunVal.ForeColor = _p.ok;
+                btnSrvToggleTun.Text = "Выключить";
+            }
+            else
+            {
+                dotSrvTun.DotColor = _p.muted;
+                lblSrvTunVal.Text = AppCore.IsRunAsAdmin() ? "Выключен" : "Выключен (потребуются права админа)";
+                lblSrvTunVal.ForeColor = _p.muted;
+                btnSrvToggleTun.Text = "Включить";
+            }
+
             // 6. Active Processes
             var activeList = new List<string>();
             if (snap.AntigravityRunning) activeList.Add("Antigravity");
@@ -6155,6 +6470,7 @@ namespace AntigravityProxyApp
             };
             miExit.Click += (s, e) =>
             {
+                AppCore.DisableTunOnExit(GetActiveProxy());
                 PacServer.StopAndCleanup();
                 if (_trayTimer != null) _trayTimer.Stop();
                 _isExiting = true;
@@ -6169,8 +6485,18 @@ namespace AntigravityProxyApp
         }
 
         [STAThread]
-        public static void Main()
+        public static void Main(string[] args)
         {
+            bool enableTunOnStart = false;
+            if (args != null)
+            {
+                foreach (var a in args)
+                {
+                    if (string.Equals(a, "--enable-tun", StringComparison.OrdinalIgnoreCase))
+                        enableTunOnStart = true;
+                }
+            }
+
             try
             {
                 ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
@@ -6190,7 +6516,7 @@ namespace AntigravityProxyApp
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm());
+            Application.Run(new MainForm(enableTunOnStart));
         }
     }
 }
