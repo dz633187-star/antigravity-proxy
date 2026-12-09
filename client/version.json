@@ -1,5 +1,5 @@
 {
-  "version": "1.5.2",
-  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.5.2/AntigravityProxy.exe",
-  "notes": "Скруглённые углы у всех выпадающих списков (выбор прокси, список профилей, выбор протокола HTTP/SOCKS5) в едином стиле с кнопками и полями ввода."
+  "version": "1.6.0",
+  "downloadUrl": "https://github.com/dz633187-star/antigravity-proxy/releases/download/v1.6.0/AntigravityProxy.exe",
+  "notes": "Windows: режим системного VPN (TUN/Wintun), совместимость с Obsidian Prism (передача аргументов ярлыка и --remote-debugging-port=0), кэширование шрифтов и проверки патча, ускорение мониторинга сервисов, неблокирующий запуск Antigravity. Android: приложение с Liquid Glass UI, split tunneling, режимом VPN на всё устройство и TTL-кэшем DoH DNS."
 }

@@ -109,45 +109,53 @@ object ProxyTester {
             "https://api.ipify.org?format=json"
         )
         var lastErr = "Нет ответа от сервера"
-        for (ep in endpoints) {
-            try {
-                val t0 = System.currentTimeMillis()
-                val conn = URL(ep).openConnection(proxy) as HttpURLConnection
-                conn.connectTimeout = 8000
-                conn.readTimeout = 8000
-                conn.setRequestProperty("Cache-Control", "no-cache")
-                if (authHeader != null) conn.setRequestProperty("Proxy-Authorization", authHeader)
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    lastErr = "HTTP $code"
-                    continue
+        try {
+            for (ep in endpoints) {
+                var conn: HttpURLConnection? = null
+                try {
+                    val t0 = System.currentTimeMillis()
+                    conn = URL(ep).openConnection(proxy) as HttpURLConnection
+                    conn.connectTimeout = 8000
+                    conn.readTimeout = 8000
+                    conn.setRequestProperty("Cache-Control", "no-cache")
+                    if (authHeader != null) conn.setRequestProperty("Proxy-Authorization", authHeader)
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        lastErr = "HTTP $code"
+                        continue
+                    }
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val ping = (System.currentTimeMillis() - t0).toInt()
+                    val json = JSONObject(body)
+                    val ip = json.optString("ip").ifBlank { json.optString("query") }
+                    val country = json.optString("country").ifBlank { json.optString("countryCode") }
+                    val city = json.optString("city")
+                    val mbps = if (measureSpeed) measureDownloadMbps(proxy, authHeader) else null
+                    return ProxyTestResult(
+                        ok = true,
+                        ip = ip,
+                        country = country,
+                        city = city,
+                        pingMs = ping,
+                        mbps = mbps
+                    )
+                } catch (e: Exception) {
+                    lastErr = e.message ?: "Ошибка сети"
+                } finally {
+                    try { conn?.disconnect() } catch (_: Exception) {}
                 }
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val ping = (System.currentTimeMillis() - t0).toInt()
-                val json = JSONObject(body)
-                val ip = json.optString("ip").ifBlank { json.optString("query") }
-                val country = json.optString("country").ifBlank { json.optString("countryCode") }
-                val city = json.optString("city")
-                val mbps = if (measureSpeed) measureDownloadMbps(proxy, authHeader) else null
-                return ProxyTestResult(
-                    ok = true,
-                    ip = ip,
-                    country = country,
-                    city = city,
-                    pingMs = ping,
-                    mbps = mbps
-                )
-            } catch (e: Exception) {
-                lastErr = e.message ?: "Ошибка сети"
             }
+            return ProxyTestResult(ok = false, error = lastErr)
+        } finally {
+            Authenticator.setDefault(null)
         }
-        return ProxyTestResult(ok = false, error = lastErr)
     }
 
     private fun measureDownloadMbps(proxy: Proxy, authHeader: String?): Double? {
+        var conn: HttpURLConnection? = null
         return try {
             val url = "https://speed.cloudflare.com/__down?bytes=1048576&nocache=${System.nanoTime()}"
-            val conn = URL(url).openConnection(proxy) as HttpURLConnection
+            conn = URL(url).openConnection(proxy) as HttpURLConnection
             conn.connectTimeout = 9000
             conn.readTimeout = 9000
             if (authHeader != null) conn.setRequestProperty("Proxy-Authorization", authHeader)
@@ -165,6 +173,8 @@ object ProxyTester {
             kotlin.math.round(((total * 8.0) / 1_000_000.0 / sec) * 100.0) / 100.0
         } catch (_: Exception) {
             null
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
         }
     }
 }

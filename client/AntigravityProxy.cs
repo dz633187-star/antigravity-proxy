@@ -142,6 +142,26 @@ namespace AntigravityProxyApp
         }
     }
 
+    public static class UiFonts
+    {
+        public static readonly Font Regular8 = new Font("Segoe UI", 8f);
+        public static readonly Font Regular825 = new Font("Segoe UI", 8.25f);
+        public static readonly Font Regular85 = new Font("Segoe UI", 8.5f);
+        public static readonly Font Regular9 = new Font("Segoe UI", 9f);
+        public static readonly Font Semibold9 = new Font("Segoe UI Semibold", 9f);
+        public static readonly Font Semibold925 = new Font("Segoe UI Semibold", 9.25f);
+        public static readonly Font Semibold95 = new Font("Segoe UI Semibold", 9.5f);
+        public static readonly Font Semibold975 = new Font("Segoe UI Semibold", 9.75f);
+        public static readonly Font Semibold10 = new Font("Segoe UI Semibold", 10f);
+        public static readonly Font Semibold105 = new Font("Segoe UI Semibold", 10.5f);
+        public static readonly Font Semibold125 = new Font("Segoe UI Semibold", 12.5f);
+        public static readonly Font Mono8 = new Font("Consolas", 8f);
+        public static readonly Font Mono825 = new Font("Consolas", 8.25f);
+        public static readonly Font Mono85 = new Font("Consolas", 8.5f);
+        public static readonly Font Mono875 = new Font("Consolas", 8.75f);
+        public static readonly Font Mono95 = new Font("Consolas", 9.5f);
+    }
+
     public class Palette
     {
         public Color bg, card, elevated, ink, muted, border;
@@ -821,16 +841,12 @@ namespace AntigravityProxyApp
             var rTitle = new Rectangle(e.Bounds.X + 10, e.Bounds.Y + 4, Math.Max(0, e.Bounds.Width - 16), 18);
             var rSub = new Rectangle(e.Bounds.X + 10, e.Bounds.Y + 21, Math.Max(0, e.Bounds.Width - 16), 15);
 
-            using (var fTitle = new Font("Segoe UI Semibold", 9f))
-            using (var fSub = new Font("Segoe UI", 8f))
+            TextRenderer.DrawText(e.Graphics, title, UiFonts.Semibold9, rTitle, fg,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            if (!string.IsNullOrEmpty(sub))
             {
-                TextRenderer.DrawText(e.Graphics, title, fTitle, rTitle, fg,
+                TextRenderer.DrawText(e.Graphics, sub, UiFonts.Regular8, rSub, subFg,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
-                if (!string.IsNullOrEmpty(sub))
-                {
-                    TextRenderer.DrawText(e.Graphics, sub, fSub, rSub, subFg,
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
-                }
             }
         }
     }
@@ -1078,7 +1094,7 @@ namespace AntigravityProxyApp
 
     public class AppCore
     {
-        public const string AppVersion = "1.5.2";
+        public const string AppVersion = "1.6.0";
         private const string RepoOwner = "dz633187-star";
         private const string RepoName = "antigravity-proxy";
 
@@ -2045,7 +2061,23 @@ namespace AntigravityProxyApp
                     UseShellExecute = false,
                     RedirectStandardError = true
                 };
-                var proc = Process.Start(psi);
+                var errBuf = new StringBuilder();
+                var errLock = new object();
+                var proc = new Process { StartInfo = psi };
+                proc.ErrorDataReceived += (s, ev) =>
+                {
+                    if (ev.Data == null) return;
+                    lock (errLock)
+                    {
+                        if (errBuf.Length < 2048)
+                        {
+                            if (errBuf.Length > 0) errBuf.Append(' ');
+                            errBuf.Append(ev.Data);
+                        }
+                    }
+                };
+                proc.Start();
+                proc.BeginErrorReadLine();
 
                 for (int i = 0; i < 20; i++)
                 {
@@ -2057,13 +2089,14 @@ namespace AntigravityProxyApp
                             for (int t = 0; t < 10; t++)
                             {
                                 if (TestTunActive()) return true;
-                                if (proc != null && proc.HasExited) break;
+                                if (proc.HasExited) break;
                                 System.Threading.Thread.Sleep(250);
                             }
-                            if (proc != null && proc.HasExited)
+                            if (proc.HasExited)
                             {
+                                try { proc.WaitForExit(300); } catch { }
                                 string errText = "";
-                                try { errText = proc.StandardError.ReadToEnd().Trim(); } catch { }
+                                lock (errLock) { errText = errBuf.ToString().Trim(); }
                                 if (errText.Length > 180) errText = errText.Substring(0, 180);
                                 LastXrayError = string.IsNullOrEmpty(errText) ? "Не удалось поднять TUN (нужны права администратора)" : errText;
                                 return false;
@@ -2071,10 +2104,11 @@ namespace AntigravityProxyApp
                         }
                         return true;
                     }
-                    if (proc != null && proc.HasExited)
+                    if (proc.HasExited)
                     {
+                        try { proc.WaitForExit(300); } catch { }
                         string errText = "";
-                        try { errText = proc.StandardError.ReadToEnd().Trim(); } catch { }
+                        lock (errLock) { errText = errBuf.ToString().Trim(); }
                         if (errText.Length > 180) errText = errText.Substring(0, 180);
                         LastXrayError = string.IsNullOrEmpty(errText)
                             ? ("Xray завершился с кодом " + proc.ExitCode)
@@ -2131,6 +2165,100 @@ namespace AntigravityProxyApp
             psi.EnvironmentVariables["no_proxy"] = bypass;
 
             Process.Start(psi);
+        }
+
+        public static string GetAntigravityLaunchArgs(string appPath)
+        {
+            string args = "";
+            if (!string.IsNullOrEmpty(appPath))
+            {
+                object shell = null;
+                try
+                {
+                    string startMenu = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+                    string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                    string[] lnks = new string[]
+                    {
+                        Path.Combine(startMenu, "Antigravity.lnk"),
+                        Path.Combine(startMenu, "Antigravity IDE.lnk"),
+                        Path.Combine(desktop, "Antigravity.lnk")
+                    };
+
+                    Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                    if (shellType != null)
+                    {
+                        shell = Activator.CreateInstance(shellType);
+                        foreach (string lnk in lnks)
+                        {
+                            if (string.IsNullOrEmpty(lnk) || !File.Exists(lnk)) continue;
+                            object sc = null;
+                            try
+                            {
+                                sc = shellType.InvokeMember("CreateShortcut",
+                                    System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
+                                if (sc == null) continue;
+                                Type scType = sc.GetType();
+                                string target = scType.InvokeMember("TargetPath",
+                                    System.Reflection.BindingFlags.GetProperty, null, sc, null) as string;
+                                string scArgs = scType.InvokeMember("Arguments",
+                                    System.Reflection.BindingFlags.GetProperty, null, sc, null) as string;
+                                if (!string.IsNullOrEmpty(target)
+                                    && string.Equals(target.Trim(), appPath.Trim(), StringComparison.OrdinalIgnoreCase)
+                                    && !string.IsNullOrEmpty(scArgs))
+                                {
+                                    args = scArgs.Trim();
+                                    break;
+                                }
+                            }
+                            catch { }
+                            finally
+                            {
+                                if (sc != null && Marshal.IsComObject(sc))
+                                {
+                                    try { Marshal.FinalReleaseComObject(sc); } catch { }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    if (shell != null && Marshal.IsComObject(shell))
+                    {
+                        try { Marshal.FinalReleaseComObject(shell); } catch { }
+                    }
+                }
+            }
+
+            if (args.IndexOf("--remote-debugging-port", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                bool prismDetected = false;
+                try
+                {
+                    string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                    string userProf = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                    prismDetected = Directory.Exists(Path.Combine(localApp, "obsidian-prism"))
+                        || Directory.Exists(Path.Combine(userProf, @".gemini\config\plugins\obsidian-prism"));
+                    if (!prismDetected)
+                    {
+                        var watchers = Process.GetProcessesByName("obsidian-prism-watcher");
+                        prismDetected = (watchers != null && watchers.Length > 0);
+                        if (watchers != null)
+                        {
+                            foreach (var w in watchers) { try { w.Dispose(); } catch { } }
+                        }
+                    }
+                }
+                catch { }
+
+                if (prismDetected)
+                {
+                    args = string.IsNullOrEmpty(args) ? "--remote-debugging-port=0" : (args + " --remote-debugging-port=0");
+                }
+            }
+
+            return args.Trim();
         }
 
         private static DirectInfoResult QueryDirectProxyEndpoint(string url, IWebProxy proxy, int timeoutMs)
@@ -2474,21 +2602,71 @@ namespace AntigravityProxyApp
         {
             var snap = new ServiceSnapshot();
             snap.XrayInstalled = !string.IsNullOrEmpty(FindXrayExe());
-            snap.XrayHttpUp = TestPort(10809, 250);
-            snap.XraySocksUp = TestPort(10808, 250);
-            snap.AgdnsUp = TestPort(53, 250);
+
+            var tHttp = Task.Run(() => TestPort(10809, 250));
+            var tSocks = Task.Run(() => TestPort(10808, 250));
+            var tDns = Task.Run(() => TestPort(53, 250));
+            Task.WhenAll(tHttp, tSocks, tDns).GetAwaiter().GetResult();
+            snap.XrayHttpUp = tHttp.Result;
+            snap.XraySocksUp = tSocks.Result;
+            snap.AgdnsUp = tDns.Result;
+
             snap.PacRunning = PacServer.IsRunning;
             snap.PacPort = PacServer.Port;
             snap.AutoConfigUrl = PacServer.GetRegistryAutoConfig();
             snap.TunActive = TestTunActive();
             snap.GlobalProxyEnvVars = GetGlobalProxyEnvVars();
 
+            Process[] allProcs = null;
             try
             {
-                var xrays = Process.GetProcessesByName("xray");
-                if (xrays.Length > 0) snap.XrayPid = xrays[0].Id;
+                allProcs = Process.GetProcesses();
+                foreach (var p in allProcs)
+                {
+                    try
+                    {
+                        string pn = p.ProcessName;
+                        if (string.IsNullOrEmpty(pn)) continue;
+                        if (string.Equals(pn, "xray", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (snap.XrayPid == 0) snap.XrayPid = p.Id;
+                        }
+                        else if (string.Equals(pn, "Antigravity", StringComparison.OrdinalIgnoreCase))
+                        {
+                            snap.AntigravityRunning = true;
+                        }
+                        else if (string.Equals(pn, "language_server", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(pn, "language_server_windows_x64", StringComparison.OrdinalIgnoreCase))
+                        {
+                            snap.LanguageServerRunning = true;
+                        }
+                        else if (string.Equals(pn, "Telegram", StringComparison.OrdinalIgnoreCase))
+                        {
+                            snap.TelegramRunning = true;
+                        }
+                        else if (string.Equals(pn, "OpenCode", StringComparison.OrdinalIgnoreCase))
+                        {
+                            snap.OpenCodeRunning = true;
+                        }
+                        else if (string.Equals(pn, "ag_dns", StringComparison.OrdinalIgnoreCase))
+                        {
+                            snap.AgUnlockerConflict = true;
+                        }
+                    }
+                    catch { }
+                }
             }
             catch { }
+            finally
+            {
+                if (allProcs != null)
+                {
+                    foreach (var p in allProcs)
+                    {
+                        try { p.Dispose(); } catch { }
+                    }
+                }
+            }
 
             string srv;
             snap.SysProxyOn = IsAnySystemProxyEnabled(out srv);
@@ -2499,17 +2677,6 @@ namespace AntigravityProxyApp
             {
                 snap.PatchApplied = TestAntigravityPatched(snap.AntigravityPath);
             }
-
-            try { snap.AntigravityRunning = Process.GetProcessesByName("Antigravity").Length > 0; } catch { }
-            try
-            {
-                snap.LanguageServerRunning = Process.GetProcessesByName("language_server").Length > 0
-                    || Process.GetProcessesByName("language_server_windows_x64").Length > 0;
-            }
-            catch { }
-            try { snap.TelegramRunning = Process.GetProcessesByName("Telegram").Length > 0; } catch { }
-            try { snap.OpenCodeRunning = Process.GetProcessesByName("OpenCode").Length > 0 || Process.GetProcessesByName("opencode").Length > 0; } catch { }
-            try { snap.AgUnlockerConflict = Process.GetProcessesByName("ag_dns").Length > 0; } catch { }
 
             return snap;
         }
@@ -2611,11 +2778,33 @@ namespace AntigravityProxyApp
             return false;
         }
 
+        private class PatchCacheEntry
+        {
+            public long Length;
+            public DateTime LastWriteUtc;
+            public bool? Result;
+        }
+
+        private static readonly Dictionary<string, PatchCacheEntry> _patchCache = new Dictionary<string, PatchCacheEntry>(StringComparer.OrdinalIgnoreCase);
+        private static readonly object _patchCacheLock = new object();
+
         public static bool? TestPatched(string lsPath)
         {
             if (string.IsNullOrEmpty(lsPath) || !File.Exists(lsPath)) return null;
             try
             {
+                var fi = new FileInfo(lsPath);
+                long len = fi.Length;
+                DateTime mtime = fi.LastWriteTimeUtc;
+                lock (_patchCacheLock)
+                {
+                    PatchCacheEntry cached;
+                    if (_patchCache.TryGetValue(lsPath, out cached) && cached.Length == len && cached.LastWriteUtc == mtime)
+                    {
+                        return cached.Result;
+                    }
+                }
+
                 byte[] needlePatched = Encoding.ASCII.GetBytes("inexigible");
                 byte[] needleUnpatched = Encoding.ASCII.GetBytes("ineligible");
                 byte[] needleProxyEnv = Encoding.ASCII.GetBytes("AG_LS_PROXY");
@@ -2625,6 +2814,7 @@ namespace AntigravityProxyApp
 
                 bool foundIneligible = false;
                 bool foundProxyEnv = false;
+                bool? finalRes = null;
 
                 using (var fs = new FileStream(lsPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
@@ -2633,7 +2823,11 @@ namespace AntigravityProxyApp
                     while ((read = fs.Read(buf, carry, chunkSize)) > 0)
                     {
                         int total = carry + read;
-                        if (ContainsBytes(buf, total, needlePatched)) return true;
+                        if (ContainsBytes(buf, total, needlePatched))
+                        {
+                            finalRes = true;
+                            break;
+                        }
                         if (!foundIneligible && ContainsBytes(buf, total, needleUnpatched)) foundIneligible = true;
                         if (!foundProxyEnv && ContainsBytes(buf, total, needleProxyEnv)) foundProxyEnv = true;
 
@@ -2649,9 +2843,22 @@ namespace AntigravityProxyApp
                     }
                 }
                 // Если строка ineligible полностью убрана, а AG_LS_PROXY присутствует — бинарник пропатчен
-                if (!foundIneligible && foundProxyEnv) return true;
-                if (foundIneligible) return false;
-                return null;
+                if (finalRes == null)
+                {
+                    if (!foundIneligible && foundProxyEnv) finalRes = true;
+                    else if (foundIneligible) finalRes = false;
+                }
+
+                lock (_patchCacheLock)
+                {
+                    _patchCache[lsPath] = new PatchCacheEntry
+                    {
+                        Length = len,
+                        LastWriteUtc = mtime,
+                        Result = finalRes
+                    };
+                }
+                return finalRes;
             }
             catch (Exception ex)
             {
@@ -3162,7 +3369,7 @@ namespace AntigravityProxyApp
             MaximizeBox = false;
             MinimizeBox = false;
             BackColor = _p.bg;
-            Font = new Font("Segoe UI", 9f);
+            Font = UiFonts.Regular9;
             AutoScaleMode = AutoScaleMode.None;
             HandleCreated += (s, e) => UiDraw.ApplyWindowTheme(this, _p, _settings.theme == "dark");
 
@@ -3192,7 +3399,7 @@ namespace AntigravityProxyApp
                 Size = new Size(300, 22),
                 ForeColor = _p.ink,
                 BackColor = Color.Transparent,
-                Font = new Font("Segoe UI Semibold", 10.5f)
+                Font = UiFonts.Semibold105
             };
             Controls.Add(lblTitle);
 
@@ -3308,7 +3515,7 @@ namespace AntigravityProxyApp
                 Pressed = _p.accentPressed,
                 BorderWidth = 0,
                 ForeColor = Color.White,
-                Font = new Font("Segoe UI Semibold", 9.5f)
+                Font = UiFonts.Semibold95
             };
             btnCancel = new UiButton { Text = "Отмена", Location = new Point(184, 444), Size = new Size(106, 38), Radius = 7 };
             StyleSec(btnCancel);
@@ -4017,7 +4224,7 @@ namespace AntigravityProxyApp
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             ShowInTaskbar = true;
-            Font = new Font("Segoe UI", 9f);
+            Font = UiFonts.Regular9;
             AutoScaleMode = AutoScaleMode.None;
 
             string icoPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AntigravityProxy.ico");
@@ -4479,7 +4686,7 @@ namespace AntigravityProxyApp
                 Text = "Поведение и браузер",
                 Location = new Point(16, 10),
                 Size = new Size(240, 18),
-                Font = new Font("Segoe UI Semibold", 9.25f)
+                Font = UiFonts.Semibold925
             };
             chkSetAutoUpdate = new CheckBox
             {
@@ -4503,7 +4710,7 @@ namespace AntigravityProxyApp
                 Location = new Point(18, 418),
                 Size = new Size(192, 38),
                 Radius = 7,
-                Font = new Font("Segoe UI Semibold", 9.25f)
+                Font = UiFonts.Semibold925
             };
             btnSetCancel = new UiButton { Text = "Назад", Location = new Point(220, 418), Size = new Size(106, 38), Radius = 7, IconKind = UiIconKind.ArrowLeft };
             btnSetDebug = new UiButton { Text = "Отладка", Location = new Point(394, 418), Size = new Size(128, 38), Radius = 7 };
@@ -4923,7 +5130,9 @@ namespace AntigravityProxyApp
                     try
                     {
                         if (!AppCore.TestPort(10809)) AppCore.RestartXray();
-                        AppCore.StartWithProxyEnv(app);
+                        string agArgs = AppCore.GetAntigravityLaunchArgs(app);
+                        AppCore.Log("AutoPatch relaunch: " + app + (string.IsNullOrEmpty(agArgs) ? "" : (" " + agArgs)));
+                        AppCore.StartWithProxyEnv(app, agArgs);
                     }
                     catch (Exception ex) { AppCore.Log("AutoPatch relaunch: " + ex.Message); }
                 }
@@ -5309,7 +5518,7 @@ namespace AntigravityProxyApp
             cardLaunch.Invalidate();
         }
 
-        private void ExecuteHomeButton(HomeButtonItem item)
+        private async void ExecuteHomeButton(HomeButtonItem item)
         {
             if (item == null) return;
             switch (item.id)
@@ -5323,13 +5532,18 @@ namespace AntigravityProxyApp
                             MessageBox.Show("Antigravity не найден на этом компьютере.", "Antigravity Proxy", MessageBoxButtons.OK, MessageBoxIcon.Information);
                             return;
                         }
-                        if (!AppCore.TestPort(10809)) AppCore.RestartXray();
-                        foreach (var p in Process.GetProcessesByName("Antigravity"))
+                        await Task.Run(() =>
                         {
-                            try { p.Kill(); } catch { }
-                        }
-                        System.Threading.Thread.Sleep(700);
-                        AppCore.StartWithProxyEnv(app);
+                            if (!AppCore.TestPort(10809)) AppCore.RestartXray();
+                            foreach (var p in Process.GetProcessesByName("Antigravity"))
+                            {
+                                try { p.Kill(); } catch { }
+                            }
+                        });
+                        await Task.Delay(700);
+                        string agArgs = AppCore.GetAntigravityLaunchArgs(app);
+                        AppCore.Log("Launch Antigravity: " + app + (string.IsNullOrEmpty(agArgs) ? "" : (" " + agArgs)));
+                        AppCore.StartWithProxyEnv(app, agArgs);
                         UpdateStatusAsync();
                     }
                     catch (Exception ex)
@@ -5597,7 +5811,7 @@ namespace AntigravityProxyApp
                     tabs[i].BorderColor = _p.border;
                     tabs[i].HoverBorderColor = _p.border;
                     tabs[i].BorderWidth = 1;
-                    tabs[i].Font = new Font("Segoe UI Semibold", 9f);
+                    tabs[i].Font = UiFonts.Semibold9;
                 }
                 else
                 {
@@ -5606,7 +5820,7 @@ namespace AntigravityProxyApp
                     tabs[i].Pressed = _p.secondaryPressed;
                     tabs[i].ForeColor = _p.muted;
                     tabs[i].BorderWidth = 0;
-                    tabs[i].Font = new Font("Segoe UI", 9f);
+                    tabs[i].Font = UiFonts.Regular9;
                 }
                 tabs[i].Invalidate();
             }
@@ -5664,10 +5878,10 @@ namespace AntigravityProxyApp
                 c.BackColor = _p.card;
             }
 
-            Label[] inkLabels = { lblTitle, lblStatus, lblLaunchTitle, lblRunTitle, lblSavedTitle, lblSrvHttp, lblSrvSocks, lblSrvSys, lblSrvPac, lblSrvDns, lblSrvPatch, lblSrvProcsTitle, lblSetTitle, lblSetOptsTitle, lblDbgTitle };
+            Label[] inkLabels = { lblTitle, lblStatus, lblLaunchTitle, lblRunTitle, lblSavedTitle, lblSrvHttp, lblSrvSocks, lblSrvSys, lblSrvPac, lblSrvDns, lblSrvPatch, lblSrvTun, lblSrvProcsTitle, lblSetTitle, lblSetOptsTitle, lblDbgTitle };
             foreach (var l in inkLabels) { l.ForeColor = _p.ink; l.BackColor = Color.Transparent; }
 
-            Label[] mutedLabels = { lblHeaderStatus, lblDetail, lblNodeMeta, lblPatch, lblApp, lblRunPath, lblRunArgs, lblRunFeedback, lblSrvHttpVal, lblSrvSocksVal, lblSrvSysVal, lblSrvPacVal, lblSrvDnsVal, lblSrvPatchVal, lblSrvProcsVal, lblSrvConflict, lblVersion, lblSetNote, lblSetName, lblSetProto, lblSetH, lblSetPt, lblSetU, lblSetPw };
+            Label[] mutedLabels = { lblHeaderStatus, lblDetail, lblNodeMeta, lblPatch, lblApp, lblRunPath, lblRunArgs, lblRunFeedback, lblSrvHttpVal, lblSrvSocksVal, lblSrvSysVal, lblSrvPacVal, lblSrvDnsVal, lblSrvPatchVal, lblSrvTunVal, lblSrvProcsVal, lblSrvConflict, lblVersion, lblSetNote, lblSetName, lblSetProto, lblSetH, lblSetPt, lblSetU, lblSetPw };
             foreach (var l in mutedLabels) { l.ForeColor = _p.muted; l.BackColor = Color.Transparent; }
             lblDbgCopied.ForeColor = _p.ok;
             lblDbgCopied.BackColor = Color.Transparent;

@@ -364,6 +364,36 @@ function Find-Antigravity {
     return $result
 }
 
+function Get-AntigravityLaunchArgs([string]$AppPath) {
+    $args = ''
+    try {
+        $sh = New-Object -ComObject WScript.Shell
+        $lnks = @(
+            (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Antigravity.lnk'),
+            (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Antigravity IDE.lnk'),
+            (Join-Path $env:USERPROFILE 'Desktop\Antigravity.lnk')
+        )
+        foreach ($lnk in $lnks) {
+            if (Test-Path $lnk) {
+                $sc = $sh.CreateShortcut($lnk)
+                if ($sc.TargetPath -and ($sc.TargetPath.Trim() -ieq $AppPath.Trim()) -and $sc.Arguments) {
+                    $args = $sc.Arguments.Trim()
+                    break
+                }
+            }
+        }
+    } catch { }
+    if ($args -notmatch '(?i)--remote-debugging-port') {
+        $hasPrism = (Test-Path (Join-Path $env:LOCALAPPDATA 'obsidian-prism')) -or
+            (Test-Path (Join-Path $env:USERPROFILE '.gemini\config\plugins\obsidian-prism')) -or
+            [bool](Get-Process -Name 'obsidian-prism-watcher' -ErrorAction SilentlyContinue)
+        if ($hasPrism) {
+            if ($args) { $args = $args + ' --remote-debugging-port=0' } else { $args = '--remote-debugging-port=0' }
+        }
+    }
+    return $args
+}
+
 function Find-Browser {
     foreach ($c in @(
         'C:\Program Files\Google\Chrome\Application\chrome.exe',
@@ -1395,7 +1425,8 @@ $btnStart.Add_Click({
         $env:NO_PROXY = 'localhost,127.0.0.1,::1,' + $env:COMPUTERNAME
         Get-Process Antigravity -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep -Milliseconds 700
-        Start-Process -FilePath $ag.App
+        $agArgs = Get-AntigravityLaunchArgs $ag.App
+        if ($agArgs) { Start-Process -FilePath $ag.App -ArgumentList $agArgs } else { Start-Process -FilePath $ag.App }
         Update-Status
     } catch {
         $lblStatus.Text = 'Не удалось запустить: ' + $_.Exception.Message

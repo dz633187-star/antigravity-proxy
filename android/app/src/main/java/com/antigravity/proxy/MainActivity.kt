@@ -9,6 +9,7 @@ import android.graphics.drawable.Drawable
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.util.LruCache
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -77,6 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -181,7 +183,7 @@ fun AntigravityMobileApp() {
                 editingProfile = active ?: ProxyProfile()
                 return
             }
-            if (settings.selectedPackages.isEmpty()) {
+            if (!settings.routeAllApps && settings.selectedPackages.isEmpty()) {
                 selectedTab = 1
                 return
             }
@@ -530,7 +532,9 @@ private fun HomeTab(
         Spacer(Modifier.height(12.dp))
 
         // Selected apps quick launch card
-        val selectedInstalled = installedApps.filter { settings.selectedPackages.contains(it.packageName) }
+        val selectedInstalled = remember(installedApps, settings.selectedPackages) {
+            installedApps.filter { settings.selectedPackages.contains(it.packageName) }
+        }
         LiquidGlassCard(
             modifier = Modifier.fillMaxWidth(),
             cornerRadius = 24.dp,
@@ -744,7 +748,7 @@ private fun AppsTab(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        AppIconView(drawable = app.icon)
+                        AppIconView(packageName = app.packageName, drawable = app.icon)
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -1058,21 +1062,30 @@ private fun GlassTextField(
     }
 }
 
-@Composable
-private fun AppIconView(drawable: Drawable?) {
-    val bmp = remember(drawable) {
-        if (drawable == null) null
-        else {
-            try {
-                val b = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888)
-                val c = Canvas(b)
-                drawable.setBounds(0, 0, 72, 72)
-                drawable.draw(c)
-                b.asImageBitmap()
-            } catch (_: Exception) {
-                null
-            }
+private object AppIconCache {
+    private val cache = LruCache<String, ImageBitmap>(128)
+
+    fun getOrRender(packageName: String, drawable: Drawable?): ImageBitmap? {
+        if (drawable == null) return null
+        cache.get(packageName)?.let { return it }
+        return try {
+            val b = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            drawable.setBounds(0, 0, 72, 72)
+            drawable.draw(c)
+            val img = b.asImageBitmap()
+            cache.put(packageName, img)
+            img
+        } catch (_: Exception) {
+            null
         }
+    }
+}
+
+@Composable
+private fun AppIconView(packageName: String, drawable: Drawable?) {
+    val bmp = remember(packageName, drawable) {
+        AppIconCache.getOrRender(packageName, drawable)
     }
     if (bmp != null) {
         Image(

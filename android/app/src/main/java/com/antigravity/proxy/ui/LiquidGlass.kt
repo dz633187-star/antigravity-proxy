@@ -223,16 +223,22 @@ fun LiquidPowerOrb(
     onClick: () -> Unit
 ) {
     val p = LocalGlassPalette.current
-    val inf = rememberInfiniteTransition(label = "power_pulse")
-    val pulse by inf.animateFloat(
-        initialValue = 1.0f,
-        targetValue = 1.15f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1500),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse"
-    )
+    val isActivePulse = status == VpnStatus.CONNECTED || status == VpnStatus.CONNECTING
+    val pulse = if (isActivePulse) {
+        val inf = rememberInfiniteTransition(label = "power_pulse")
+        val animated by inf.animateFloat(
+            initialValue = 1.0f,
+            targetValue = 1.15f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1500),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pulse"
+        )
+        animated
+    } else {
+        1f
+    }
 
     val ringColor by animateColorAsState(
         targetValue = when (status) {

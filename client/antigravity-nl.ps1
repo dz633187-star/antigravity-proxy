@@ -46,4 +46,23 @@ $env:all_proxy   = $proxy
 $env:NO_PROXY    = 'localhost,127.0.0.1,::1'
 $env:no_proxy    = 'localhost,127.0.0.1,::1'
 
-Start-Process -FilePath $app
+$agArgs = ''
+try {
+    $sh = New-Object -ComObject WScript.Shell
+    $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Antigravity.lnk'
+    if (Test-Path $lnk) {
+        $sc = $sh.CreateShortcut($lnk)
+        if ($sc.TargetPath -and ($sc.TargetPath.Trim() -ieq $app.Trim()) -and $sc.Arguments) {
+            $agArgs = $sc.Arguments.Trim()
+        }
+    }
+} catch { }
+if ($agArgs -notmatch '(?i)--remote-debugging-port') {
+    $hasPrism = (Test-Path (Join-Path $env:LOCALAPPDATA 'obsidian-prism')) -or
+        (Test-Path (Join-Path $env:USERPROFILE '.gemini\config\plugins\obsidian-prism')) -or
+        [bool](Get-Process -Name 'obsidian-prism-watcher' -ErrorAction SilentlyContinue)
+    if ($hasPrism) {
+        if ($agArgs) { $agArgs = $agArgs + ' --remote-debugging-port=0' } else { $agArgs = '--remote-debugging-port=0' }
+    }
+}
+if ($agArgs) { Start-Process -FilePath $app -ArgumentList $agArgs } else { Start-Process -FilePath $app }
